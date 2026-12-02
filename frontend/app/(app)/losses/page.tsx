@@ -230,8 +230,9 @@ function LossCard({
         </div>
         <h2>{item.title}</h2>
         <p>
-          Это кандидат на ручную проверку, а не доказанная потеря. В загруженных
-          данных 1С не найдена следующая активная запись после этого события.
+          {item.entity_type === "appointment"
+            ? "Потенциально потерянный пациент, а не подтверждённая потеря. В загруженных данных 1С не найдена действующая запись на более позднее время приёма. Время самой отмены и записи за пределами выгрузки могут быть неизвестны."
+            : item.description}
         </p>
         <div className="loss-proof">
           <span>
@@ -264,10 +265,15 @@ function LossCard({
               <strong>{sourceLabel(evidence.source)}</strong>
             </span>
           )}
-          {item.contact_phone && (
+          {item.entity_type === "appointment" && <span>
+            <small>Номер телефона</small>
+            <strong>{item.contact_phone || "Недоступен — проверьте карточку пациента в 1С"}</strong>
+          </span>}
+          {item.entity_type !== "appointment" && item.contact_phone && <span><small>Номер телефона</small><strong>{item.contact_phone}</strong></span>}
+          {item.entity_type === "appointment" && !item.contact_phone && typeof evidence.patient_external_id === "string" && (
             <span>
-              <small>Номер телефона</small>
-              <strong>{item.contact_phone}</strong>
+              <small>Идентификатор пациента в 1С</small>
+              <strong>{evidence.patient_external_id}</strong>
             </span>
           )}
         </div>
