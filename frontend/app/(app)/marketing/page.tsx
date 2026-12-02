@@ -237,7 +237,7 @@ export default function MarketingPage() {
         </section>
       )}
 
-      <DataState loading={meta.isLoading} error={null}>
+      <DataState loading={meta.isLoading} error={meta.error}>
         {meta.data && (
           <>
             <section className="panel">
