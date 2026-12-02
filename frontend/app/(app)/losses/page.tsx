@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "@/shared/api-client";
+import { formatOneCWallTime } from "@/modules/losses/one-c-time";
 
 import {
   getLossMap,
@@ -235,7 +236,7 @@ function LossCard({
         <div className="loss-proof">
           <span>
             <small>Дата события</small>
-            <strong>{formatDate(evidence.starts_at)}</strong>
+            <strong>{formatOneCWallTime(evidence.starts_at)}</strong>
           </span>
           <span>
             <small>Филиал</small>
