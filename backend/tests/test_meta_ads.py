@@ -16,8 +16,24 @@ from app.modules.marketing.meta_client import (
     MetaCampaignDay,
     MetaAdAttribution,
 )
-from app.modules.marketing.repository import MetaCampaignTotals
+from app.modules.marketing.repository import MarketingRepository, MetaCampaignTotals
 from app.modules.marketing.service import MarketingService
+
+
+@pytest.mark.asyncio
+async def test_campaign_attribution_groups_by_selected_label() -> None:
+    from sqlalchemy.dialects import postgresql
+
+    class CapturingSession:
+        async def execute(self, statement):
+            sql = str(statement.compile(dialect=postgresql.dialect()))
+            assert "GROUP BY campaign_key" in sql
+            return []
+
+    result = await MarketingRepository(CapturingSession()).campaign_attribution_totals(
+        uuid4(), date(2026, 9, 1), date(2026, 9, 30)
+    )
+    assert result == {}
 
 
 def make_user(role: UserRole = UserRole.OWNER) -> User:

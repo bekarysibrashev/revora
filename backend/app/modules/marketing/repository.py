@@ -100,7 +100,7 @@ class MarketingRepository:
     ) -> dict[str, tuple[Decimal, int, str | None]]:
         rows = await self.session.execute(
             select(
-                AttributionFact.attribution_data["campaign_id"].astext,
+                AttributionFact.attribution_data["campaign_id"].astext.label("campaign_key"),
                 func.sum(AttributionFact.attributed_amount),
                 func.count(func.distinct(AttributionFact.lead_id)),
                 func.max(AttributionFact.currency),
@@ -115,7 +115,7 @@ class MarketingRepository:
                 RevenueFact.occurred_at >= self._start(date_from),
                 RevenueFact.occurred_at < self._end(date_to),
             )
-            .group_by(AttributionFact.attribution_data["campaign_id"].astext)
+            .group_by("campaign_key")
         )
         return {
             row[0]: (
