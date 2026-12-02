@@ -5,7 +5,7 @@ from hashlib import sha256
 from typing import Callable, Iterable, TypeVar
 from uuid import UUID
 
-from sqlalchemy import case, exists, func, select, update
+from sqlalchemy import and_, case, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -25,6 +25,32 @@ Row = TypeVar("Row")
 # confirmed re-booking, recovery or rejection remains available in the audit
 # trail and summary, but must not occupy a card in the operational map.
 ACTIONABLE_LOSS_STATUSES = ("open", "in_progress")
+# A transferred/cancelled/no-show slot is not a replacement booking by itself.
+# Only an actual active or completed later appointment resolves the episode.
+FOLLOWUP_APPOINTMENT_STATUSES = ("scheduled", "completed")
+
+
+def unresolved_appointment_conditions(tenant_id: UUID, start: datetime, end: datetime):
+    """Find cancellations/no-shows without a later live visit for that patient.
+
+    Follow-up lookup is intentionally not limited to the selected reporting
+    period or branch; it is restricted to the same tenant and patient.
+    """
+    later = aliased(Appointment)
+    return (
+        Appointment.tenant_id == tenant_id,
+        Appointment.patient_id.is_not(None),
+        Appointment.status.in_(["no_show", "cancelled"]),
+        Appointment.starts_at >= start,
+        Appointment.starts_at < end,
+        ~exists(select(later.id).where(
+            later.tenant_id == Appointment.tenant_id,
+            later.patient_id == Appointment.patient_id,
+            later.id != Appointment.id,
+            later.starts_at > Appointment.starts_at,
+            later.status.in_(FOLLOWUP_APPOINTMENT_STATUSES),
+        )),
+    )
 
 
 def latest_event_per_episode(
@@ -275,7 +301,6 @@ class LossRepository:
             Appointment.direction_id, RevenueFact.direction_id
         )
 
-        later_appointment = aliased(Appointment)
         appointment_query = select(
             Appointment.id,
             Appointment.branch_id,
@@ -285,6 +310,7 @@ class LossRepository:
             Appointment.doctor_id,
             Appointment.direction_id,
             Appointment.is_primary,
+            Patient.external_id.label("patient_external_id"),
             Patient.last_visit_at,
             Patient.visit_count,
             Doctor.full_name.label("doctor_name"),
@@ -307,25 +333,9 @@ class LossRepository:
             (Branch.tenant_id == Appointment.tenant_id)
             & (Branch.id == Appointment.branch_id),
         ).where(
-            Appointment.tenant_id == tenant_id,
-            # A loss case must be operationally actionable. Without a stable
-            # 1C patient link and encrypted callback number, it is a statistic
-            # to improve, not a person that an administrator can recover.
-            Appointment.patient_id.is_not(None),
-            Patient.phone_e164_encrypted.is_not(None),
-            Appointment.status.in_(["no_show", "cancelled"]),
-            Appointment.starts_at >= start,
-            Appointment.starts_at < end,
-            ~exists(
-                select(later_appointment.id).where(
-                    later_appointment.tenant_id == Appointment.tenant_id,
-                    later_appointment.patient_id == Appointment.patient_id,
-                    Appointment.patient_id.is_not(None),
-                    later_appointment.id != Appointment.id,
-                    later_appointment.starts_at > Appointment.starts_at,
-                    later_appointment.status.in_(["scheduled", "completed", "transferred"]),
-                )
-            ),
+            # A stable 1C patient link is essential for reliable matching. A
+            # missing phone does not mean that the patient was not at risk.
+            *unresolved_appointment_conditions(tenant_id, start, end),
         )
         if branch_id:
             appointment_query = appointment_query.where(Appointment.branch_id == branch_id)
@@ -375,7 +385,7 @@ class LossRepository:
                     recommended_action=(
                         "Связаться с пациентом и предложить два конкретных свободных времени."
                         if is_no_show
-                        else "Проверить, создана ли новая запись; при отсутствии — вернуть пациента в работу."
+                        else "Проверить историю и дату последней синхронизации 1С; если пациент не записан повторно — связаться."
                     ),
                     entity_type="appointment",
                     entity_id=row.id,
@@ -386,6 +396,7 @@ class LossRepository:
                         "appointment_status": row.status,
                         "starts_at": row.starts_at.isoformat(),
                         "appointment_is_primary": row.is_primary,
+                        "patient_external_id": row.patient_external_id,
                         "branch_name": row.branch_name,
                         "doctor_name": row.doctor_name,
                         "direction_name": row.direction_name,
@@ -615,6 +626,7 @@ class LossRepository:
         date_from: date,
         date_to: date,
     ) -> int:
+        await self._reopen_cancelled_followups(tenant_id, candidates)
         now = datetime.now(UTC)
         values = [
             {
@@ -648,10 +660,34 @@ class LossRepository:
         # reducing the operation to a handful of round trips.
         for offset in range(0, len(values), 500):
             statement = insert(LossOpportunity).values(values[offset : offset + 500])
+            # A new cancellation after an earlier rebooking is a new risk.
+            # Only reopen automatically booked cases for a strictly newer
+            # event; never reopen a manual dismissal or confirmed recovery.
+            newer_booked_cancellation = and_(
+                LossOpportunity.status == "booked",
+                LossOpportunity.entity_type == "appointment",
+                statement.excluded.entity_type == "appointment",
+                statement.excluded.evidence["starts_at"].astext
+                > LossOpportunity.evidence["starts_at"].astext,
+            )
+            can_update_event = or_(
+                LossOpportunity.status.in_(ACTIONABLE_LOSS_STATUSES),
+                newer_booked_cancellation,
+            )
             statement = statement.on_conflict_do_update(
                 index_elements=["tenant_id", "fingerprint"],
                 set_={
                     "branch_id": statement.excluded.branch_id,
+                    # A patient can cancel more than once. Keep the source
+                    # event and its evidence in sync for actionable cases.
+                    "entity_id": case(
+                        (can_update_event, statement.excluded.entity_id),
+                        else_=LossOpportunity.entity_id,
+                    ),
+                    "loss_type": case(
+                        (can_update_event, statement.excluded.loss_type),
+                        else_=LossOpportunity.loss_type,
+                    ),
                     "assigned_user_id": func.coalesce(
                         LossOpportunity.assigned_user_id, statement.excluded.assigned_user_id
                     ),
@@ -661,7 +697,9 @@ class LossRepository:
                     "recommended_action": statement.excluded.recommended_action,
                     "estimated_amount": statement.excluded.estimated_amount,
                     "confidence": statement.excluded.confidence,
-                    "evidence": statement.excluded.evidence,
+                    "status": case((newer_booked_cancellation, "open"), else_=LossOpportunity.status),
+                    "resolved_at": case((newer_booked_cancellation, None), else_=LossOpportunity.resolved_at),
+                    "evidence": case((can_update_event, statement.excluded.evidence), else_=LossOpportunity.evidence),
                     "period_start": statement.excluded.period_start,
                     "period_end": statement.excluded.period_end,
                     "last_detected_at": statement.excluded.last_detected_at,
@@ -669,6 +707,65 @@ class LossRepository:
             )
             await self.session.execute(statement)
         return len(candidates)
+
+    async def _reopen_cancelled_followups(
+        self, tenant_id: UUID, candidates: list[LossCandidate]
+    ) -> None:
+        """Reopen only auto-booked cases whose known follow-up was cancelled.
+
+        The follow-up can fall outside the selected display period. A missing
+        follow-up is not enough evidence: we require the same patient and the
+        exact previously saved appointment time in a cancelled state.
+        """
+        fingerprints = [c.fingerprint for c in candidates if c.entity_type == "appointment"]
+        if not fingerprints:
+            return
+        prior = (await self.session.execute(
+            select(LossOpportunity.id, LossOpportunity.evidence, Appointment.patient_id)
+            .join(Appointment, and_(
+                Appointment.id == LossOpportunity.entity_id,
+                Appointment.tenant_id == LossOpportunity.tenant_id,
+            ))
+            .where(
+                LossOpportunity.tenant_id == tenant_id,
+                LossOpportunity.fingerprint.in_(fingerprints),
+                LossOpportunity.status == "booked",
+                LossOpportunity.entity_type == "appointment",
+            )
+        )).all()
+        eligible = []
+        for row in prior:
+            evidence = row.evidence or {}
+            if evidence.get("recovery_basis") != "later_patient_appointment" or not row.patient_id:
+                continue
+            try:
+                booked_at = datetime.fromisoformat(str(evidence.get("booked_at")))
+            except ValueError:
+                continue
+            if booked_at.tzinfo is None:
+                continue
+            eligible.append((row.id, row.patient_id, booked_at))
+        if not eligible:
+            return
+        patient_ids = {patient for _, patient, _ in eligible}
+        cancelled = (await self.session.execute(
+            select(Appointment.patient_id, Appointment.starts_at).where(
+                Appointment.tenant_id == tenant_id,
+                Appointment.patient_id.in_(patient_ids),
+                Appointment.status.in_(["cancelled", "no_show", "deleted"]),
+            )
+        )).all()
+        cancelled_slots = {(row.patient_id, row.starts_at) for row in cancelled}
+        reopen_ids = [case_id for case_id, patient_id, booked_at in eligible
+                      if (patient_id, booked_at) in cancelled_slots]
+        if reopen_ids:
+            await self.session.execute(
+                update(LossOpportunity).where(
+                    LossOpportunity.tenant_id == tenant_id,
+                    LossOpportunity.id.in_(reopen_ids),
+                    LossOpportunity.status == "booked",
+                ).values(status="open", resolved_at=None)
+            )
 
     async def dismiss_absent(
         self,
@@ -992,7 +1089,7 @@ class LossRepository:
                 select(Appointment.patient_id, Appointment.starts_at).where(
                     Appointment.tenant_id == tenant_id,
                     Appointment.patient_id.in_(patient_ids),
-                    Appointment.status.in_(["scheduled", "completed", "transferred"]),
+                    Appointment.status.in_(FOLLOWUP_APPOINTMENT_STATUSES),
                 )
             )
             for row in appointment_rows.all():
@@ -1036,6 +1133,10 @@ class LossRepository:
                     "recovery_confirmed_at": item.resolved_at.isoformat(),
                 }
                 recovered += 1
+                continue
+            # A payment may relate to an earlier treatment; it is not proof
+            # that a cancelled appointment was rebooked.
+            if item.entity_type == "appointment":
                 continue
             payment = sum(
                 (

@@ -120,6 +120,11 @@ class RecordingSession:
 
     async def execute(self, statement):
         self.statements.append(statement)
+        if statement.is_select:
+            class EmptyResult:
+                def all(self):
+                    return []
+            return EmptyResult()
 
 
 @pytest.mark.asyncio
@@ -145,7 +150,7 @@ async def test_loss_upsert_batches_large_maps() -> None:
     )
 
     assert detected == 1201
-    assert len(session.statements) == 3
+    assert sum(not statement.is_select for statement in session.statements) == 3
 
 
 def test_contact_value_is_probability_weighted() -> None:
