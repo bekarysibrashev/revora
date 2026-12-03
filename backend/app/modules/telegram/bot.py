@@ -32,6 +32,20 @@ from app.modules.tenancy.models import Tenant
 
 logger = logging.getLogger(__name__)
 
+UNNAMED_EMPLOYEE = "[Имя сотрудника не указано]"
+
+
+def validate_employee_name(value: str) -> str:
+    name = " ".join(value.split())
+    parts = name.split()
+    if not 2 <= len(parts) <= 5 or len(name) > 200 or any(
+        len(part) < 2 or not all(c.isalpha() or c in "-'’" for c in part)
+        or not part[0].isalpha() or not part[-1].isalpha()
+        for part in parts
+    ):
+        raise ValueError("Укажите имя и фамилию буквами. Например: Айгерим Садыкова. Отчество можно добавить.")
+    return name
+
 ROLE_LABELS = {
     UserRole.OWNER: "Владелец",
     UserRole.MANAGER: "Руководитель",
@@ -180,7 +194,8 @@ class TelegramBotStore:
                 employee.role = invitation.role
                 employee.branch_id = invitation.branch_id
                 employee.username = username
-                employee.full_name = full_name
+                if full_name != UNNAMED_EMPLOYEE:
+                    employee.full_name = full_name
                 employee.last_seen_at = now
                 existing_route.telegram_chat_id = telegram_chat_id
                 invitation.uses += 1
@@ -246,6 +261,20 @@ class TelegramBotStore:
             employee = await session.get(TelegramEmployee, route.employee_id)
             if employee:
                 employee.last_seen_at = datetime.now(UTC)
+            return employee
+
+    async def rename_employee(self, telegram_user_id: int, full_name: str) -> TelegramEmployee:
+        name = validate_employee_name(full_name)
+        async with AsyncSessionFactory() as session, session.begin():
+            route = await session.get(TelegramEmployeeRoute, telegram_user_id)
+            if route is None:
+                raise RegistrationError("Сначала зарегистрируйтесь по приглашению.")
+            await self._set_tenant(session, route.tenant_id)
+            employee = await session.get(TelegramEmployee, route.employee_id)
+            if employee is None or not employee.is_active:
+                raise RegistrationError("Доступ сотрудника недоступен.")
+            employee.full_name = name
+            employee.last_seen_at = datetime.now(UTC)
             return employee
 
     async def list_employee_tasks(self, telegram_user_id: int) -> list[TelegramTask]:
@@ -578,6 +607,16 @@ class TelegramBotRunner:
             return
         if not employee.is_active:
             await self.api.send_message(int(chat["id"]), "Доступ отключён. Обратитесь к руководителю.")
+        elif command == "/name" or (employee.full_name == UNNAMED_EMPLOYEE and not command.startswith("/")):
+            try:
+                employee = await self.store.rename_employee(
+                    telegram_user_id, argument if command == "/name" else raw_text
+                )
+                await self.api.send_message(int(chat["id"]), "Имя сохранено в Revora.\n" + self._welcome(employee))
+            except (ValueError, RegistrationError) as exc:
+                await self.api.send_message(int(chat["id"]), escape(str(exc)))
+        elif employee.full_name == UNNAMED_EMPLOYEE:
+            await self.api.send_message(int(chat["id"]), "Напишите ваше имя и фамилию, например: Айгерим Садыкова.")
         elif command == "/tasks":
             tasks = await self.store.list_employee_tasks(telegram_user_id)
             if not tasks:
@@ -623,9 +662,7 @@ class TelegramBotRunner:
 
     async def _register(self, message: dict, code: str) -> None:
         sender = message["from"]
-        full_name = " ".join(
-            part for part in [sender.get("first_name", ""), sender.get("last_name", "")] if part
-        )[:200] or "Сотрудник"
+        full_name = UNNAMED_EMPLOYEE
         try:
             employee = await self.store.register(
                 code=code,
@@ -637,7 +674,7 @@ class TelegramBotRunner:
         except RegistrationError as exc:
             await self.api.send_message(int(message["chat"]["id"]), escape(str(exc)))
             return
-        await self.api.send_message(int(message["chat"]["id"]), self._welcome(employee))
+        await self.api.send_message(int(message["chat"]["id"]), "Приглашение принято. Теперь напишите ваше имя и фамилию, например: Айгерим Садыкова. Эти данные будут показаны руководителю в Revora.")
 
     async def _handle_callback(self, callback: dict) -> None:
         sender = callback.get("from") or {}
@@ -677,6 +714,8 @@ class TelegramBotRunner:
 
     @staticmethod
     def _welcome(employee: TelegramEmployee) -> str:
+        if employee.full_name == UNNAMED_EMPLOYEE:
+            return "Напишите ваше имя и фамилию, например: Айгерим Садыкова. Они будут отображаться в Revora, а не имя из Telegram."
         role = ROLE_LABELS.get(employee.role, str(employee.role))
         return (
             f"Вы зарегистрированы как <b>{escape(employee.full_name)}</b>.\n"
@@ -686,7 +725,7 @@ class TelegramBotRunner:
 
     @staticmethod
     def _help(employee: TelegramEmployee) -> str:
-        commands = "Команды: /tasks — задания, /me — мой профиль"
+        commands = "Команды: /tasks — задания, /me — мой профиль, /name Имя Фамилия — изменить имя сотрудника"
         if employee.role in {UserRole.OWNER, UserRole.MANAGER}:
             commands += ", /agent — ИИ-агент, /new — новый диалог"
         return commands + ", /help — помощь."
