@@ -3,12 +3,14 @@ from hashlib import sha256
 import json
 from time import perf_counter
 from uuid import UUID
+from zoneinfo import ZoneInfo
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.modules.ai.analyst.repository import AnalystRepository
 from app.modules.ai.analyst.schemas import AnalystSource, ChatMessageResponse, ChatSessionResponse, ChatTurnResponse
 from app.modules.ai.analyst.security import check_user_input, has_ungrounded_numbers, redact_personal_data
-from app.modules.ai.analyst.tools import AnalystToolRegistry, ToolResult
+from app.modules.ai.analyst.tools import AnalystToolRegistry, ToolResult, PeriodArgs
+from app.modules.ai.analyst.loss_workflow import LOSS_TOOL, PREFIX
 from app.modules.ai.llm_provider import LLMProvider, LLMProviderError
 from app.modules.auth.models import User, UserRole
 
@@ -62,18 +64,35 @@ class AnalystService:
         input_items=[{"role":m.role,"content":m.content} for m in history[-20:] if m.role in {"user","assistant"}]
         input_items.append({"role":"user","content":safe_content})
         instructions = SYSTEM_PROMPT + ("\nThe user's message contained personal data which was redacted. Do not infer or reconstruct it." if pii_removed else "")
+        instructions += f"\nClinic date: {datetime.now(ZoneInfo(self.settings.timezone)).date()}. Default period: {default_from} — {default_to}."
+        if self.loss_workflow is not None and user.role in {UserRole.OWNER, UserRole.MANAGER}:
+            instructions += "\nFor concrete lost/cancelled/no-show clients use find_loss_cases. It renders cards and phone numbers to the authorised user server-side; you receive only counts, so do not claim Revora cannot show these clients. Explain briefly, do not repeat technical limitations. Never call a risk a proven loss. Task previews require user confirmation."
+        definitions = self.tools.definitions(user)
+        if self.loss_workflow is not None and user.role in {UserRole.OWNER, UserRole.MANAGER}:
+            definitions = [*definitions, LOSS_TOOL]
+        loss_context = None
+        action = None
         safety_identifier=sha256(f"{user.tenant_id}:{user.id}".encode()).hexdigest()
         tool_results: list[ToolResult]=[]; tool_names=[]; total_in=total_out=0; started=perf_counter()
         try:
             for _ in range(self.settings.ai_max_tool_rounds):
                 decision=await self.provider.respond(instructions=instructions,input_items=input_items,
-                    tools=self.tools.definitions(user),safety_identifier=safety_identifier)
+                    tools=definitions,safety_identifier=safety_identifier)
                 total_in += decision.input_tokens or 0; total_out += decision.output_tokens or 0
                 if decision.tool_calls:
                     input_items.extend(decision.output_items)
                     for call in decision.tool_calls:
-                        result=await self.tools.run(call.name,call.arguments,user=user,branch_id=session.branch_id,
-                            default_from=default_from,default_to=default_to)
+                        if call.name == "find_loss_cases" and self.loss_workflow is not None and user.role in {UserRole.OWNER, UserRole.MANAGER}:
+                            try:
+                                args = PeriodArgs.model_validate(call.arguments)
+                            except ValueError as exc:
+                                raise AppError("AI_TOOL_ARGUMENTS_INVALID", "Не удалось определить период запроса", 422) from exc
+                            start, end = args.date_from or default_from, args.date_to or default_to
+                            loss_context, action, payload = await self.loss_workflow.report(user, session, start, end)
+                            result = ToolResult("find_loss_cases", "Карта потерь", payload, start, end, session.branch_id, None)
+                        else:
+                            result=await self.tools.run(call.name,call.arguments,user=user,branch_id=session.branch_id,
+                                default_from=default_from,default_to=default_to)
                         tool_results.append(result); tool_names.append(result.name)
                         input_items.append({"type":"function_call_output","call_id":call.call_id,"output":json.dumps(result.payload,ensure_ascii=False)})
                     continue
@@ -84,14 +103,14 @@ class AnalystService:
                 sources=[AnalystSource(tool=r.name,label=r.label,date_from=r.date_from,date_to=r.date_to,
                     branch_id=r.branch_id,data_as_of=datetime.fromisoformat(r.data_as_of) if r.data_as_of else None).model_dump(mode="json") for r in tool_results]
                 assistant=await self.repository.add_message(tenant_id=user.tenant_id,session=session,user_id=None,
-                    role="assistant",content=answer,sources=sources,tool_calls=tool_names,model=self.provider.model,
+                    role="assistant",content=answer,sources=sources,tool_calls=tool_names + ([PREFIX + json.dumps(loss_context)] if loss_context else []),model=self.provider.model,
                     input_tokens=total_in or None,output_tokens=total_out or None)
                 await self.repository.add_audit(tenant_id=user.tenant_id,session_id=session.id,message_id=assistant.id,
                     user_id=user.id,provider=self.provider.provider_name,model=self.provider.model,status="completed",
                     tool_names=tool_names,input_characters=sum(len(str(x.get("content",""))) for x in input_items),
                     output_characters=len(answer),input_tokens=total_in or None,output_tokens=total_out or None,
                     latency_ms=int((perf_counter()-started)*1000),error_code=None)
-                return ChatTurnResponse(user_message=self._message(user_message),assistant_message=self._message(assistant))
+                return ChatTurnResponse(user_message=self._message(user_message),assistant_message=self._message(assistant),action=action)
             raise LLMProviderError("AI_TOOL_LIMIT", "LLM exceeded the analytical tool round limit")
         except LLMProviderError as exc:
             await self.repository.add_audit(tenant_id=user.tenant_id,session_id=session.id,message_id=None,

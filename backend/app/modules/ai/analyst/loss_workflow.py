@@ -20,6 +20,30 @@ from app.modules.telegram.repository import TelegramRepository
 PREFIX = "loss-workflow:"
 LIMIT = 10
 
+MONTHS = {name: index for index, name in enumerate(("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"), 1)}
+
+def resolve_period(content, today, date_from, date_to):
+    match = re.search(r"\b(\d{1,2})\s+(" + "|".join(MONTHS) + r")(?:\s+(\d{4}))?\b", content, re.I)
+    if match:
+        try:
+            day = date(int(match[3] or today.year), MONTHS[match[2].lower()], int(match[1]))
+        except ValueError as exc:
+            raise AppError("AI_DATE_RANGE_INVALID", "Такой даты нет в календаре", 422) from exc
+        return day, day
+    if "прошлую неделю" in content.lower():
+        monday = today - timedelta(days=today.weekday())
+        return monday - timedelta(days=7), monday - timedelta(days=1)
+    if re.search(r"эт[уаой]+\s+недел", content, re.I):
+        return today - timedelta(days=today.weekday()), today
+    if "вчера" in content.lower():
+        return today - timedelta(days=1), today - timedelta(days=1)
+    if "сегодня" in content.lower():
+        return today, today
+    return date_from, date_to
+
+LOSS_TOOL = {"type":"function", "name":"find_loss_cases", "description":"Показать конкретные открытые случаи карты потерь: отмены без перезаписи, неявки, пропущенные звонки без обратного контакта. Пользователь видит карточки и телефоны отдельно; модель получает только количество. Используй для вопросов о пациентах/клиентах и потерях, а не sales_overview. Не утверждай отсутствие доступа к карточкам.", "strict":True,
+    "parameters":{"type":"object", "properties":{"date_from":{"type":["string","null"],"description":"Начало периода YYYY-MM-DD"},"date_to":{"type":["string","null"],"description":"Конец периода YYYY-MM-DD"}},"required":["date_from","date_to"],"additionalProperties":False}}
+
 
 def context(message):
     for value in message.tool_calls or []:
@@ -51,7 +75,7 @@ class LossChatWorkflow:
 
     @staticmethod
     def is_list_request(content):
-        return bool(re.search(r"упущенн|потер[ьи]|отмен[ыё]|неявк", content, re.I)) and not bool(re.search(r"отправ|поруч|назнач|постав.*задач", content, re.I))
+        return bool(re.search(r"упущенн|потер[ьяие]|отмен|неявк|не приш[её]л", content, re.I)) and not bool(re.search(r"отправ|поруч|назнач|постав.*задач", content, re.I))
 
     async def handle(self, user, chat, content, date_from, date_to):
         if user.role not in {UserRole.OWNER, UserRole.MANAGER}:
@@ -66,14 +90,20 @@ class LossChatWorkflow:
         if is_task:
             return await self.prepare(user, chat, content, latest)
         today = datetime.now(ZoneInfo(self.settings.timezone)).date()
-        if re.search(r"эт[уаой]+\s+недел", content, re.I):
-            date_from, date_to = today - timedelta(days=today.weekday()), today
-        items = await self.fetch_items(user, chat, date_from, date_to)
-        data = {"kind": "list", "ids": [str(item.id) for item in items], "date_from": str(date_from), "date_to": str(date_to)}
-        action = {"type": "loss_cases", "items": [self.card(item) for item in items], "date_from": str(date_from), "date_to": str(date_to)}
+        date_from, date_to = resolve_period(content, today, date_from, date_to)
+        data, action, payload = await self.report(user, chat, date_from, date_to)
+        items = action["items"]
         answer = (f"Случаи для проверки за {date_from} — {date_to}. Показываю {len(items)}, максимум {LIMIT} за одно задание. Это потенциальные потери, а не подтверждённые. Можно поручить связаться с показанными людьми, указав имя сотрудника."
                   if items else "В рассчитанной карте за этот период открытых случаев не найдено. Это не доказывает отсутствие потерь: проверьте период и пересчитайте карту потерь после синхронизации. Данные неподключённых источников сюда не входят.")
         return await self.save(user, chat, content, answer, data, action)
+
+    async def report(self, user, chat, date_from, date_to):
+        items = await self.fetch_items(user, chat, date_from, date_to)
+        data = {"kind": "list", "ids": [str(item.id) for item in items], "date_from": str(date_from), "date_to": str(date_to)}
+        action = {"type": "loss_cases", "items": [self.card(item) for item in items], "date_from": str(date_from), "date_to": str(date_to)}
+        payload = {"date_from": str(date_from), "date_to": str(date_to), "shown_count":len(items), "limit":LIMIT,
+            "note":"Карточки с номерами показаны пользователю отдельно. Это только открытые рассчитанные случаи, не все отменённые записи. Пустой список не доказывает отсутствие потерь или полноту синхронизации."}
+        return data, action, payload
 
     @staticmethod
     def card(item):

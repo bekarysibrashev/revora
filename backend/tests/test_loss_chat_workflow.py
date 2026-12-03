@@ -9,6 +9,15 @@ from app.core.errors import AppError
 from app.core.config import Settings
 from app.modules.ai.analyst.loss_workflow import LossChatWorkflow, PREFIX, context, match_employee
 from app.modules.auth.models import UserRole
+from app.modules.ai.analyst.loss_workflow import resolve_period
+
+
+def test_screenshot_question_and_dates_are_understood():
+    assert LossChatWorkflow.is_list_request("Так за 1 декабря какие есть клиенты отмененные")
+    assert resolve_period("Так за 1 декабря какие есть клиенты отмененные", date(2026,12,3), date(2026,11,1), date(2026,12,3)) == (date(2026,12,1), date(2026,12,1))
+    assert resolve_period("за прошлую неделю", date(2026,12,3), None, None) == (date(2026,11,23), date(2026,11,29))
+    assert resolve_period("за 1 декабря 2025", date(2026,12,3), None, None) == (date(2025,12,1),date(2025,12,1))
+    with pytest.raises(AppError): resolve_period("31 февраля",date(2026,12,3),None,None)
 
 
 def setup():

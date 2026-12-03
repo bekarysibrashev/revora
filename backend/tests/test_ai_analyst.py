@@ -1,6 +1,7 @@
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from uuid import uuid4
+from unittest.mock import AsyncMock
 import pytest
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -93,6 +94,27 @@ class FakeProvider:
         self.calls+=1
         if self.calls==1:return LLMResult(None,[LLMToolCall("call-1","finance_summary",{"date_from":"2026-07-01","date_to":"2026-07-31"})],[{"type":"function_call","call_id":"call-1","name":"finance_summary","arguments":"{}"}],10,2)
         return LLMResult("Выручка составила 125000 ₸.",[],[],12,8)
+
+@pytest.mark.asyncio
+async def test_model_can_request_case_cards_without_receiving_phones():
+    actor=user();repo=MemoryRepository(actor)
+    card={"id":str(uuid4()),"phone":"+77000000001","reason":"Отменённый приём","event_at":"2026-12-01","next_action":"Проверить"}
+    workflow=SimpleNamespace(handle=AsyncMock(return_value=None),report=AsyncMock(return_value=(
+        {"kind":"list","ids":[card["id"]],"date_from":"2026-12-01","date_to":"2026-12-01"},
+        {"type":"loss_cases","items":[card],"date_from":"2026-12-01","date_to":"2026-12-01"},
+        {"shown_count":1,"date_from":"2026-12-01","date_to":"2026-12-01"})))
+    class CaseProvider(FakeProvider):
+        async def respond(self,**kwargs):
+            assert "+77000000001" not in str(kwargs)
+            self.calls+=1
+            if self.calls==1:
+                assert any(tool["name"]=="find_loss_cases" for tool in kwargs["tools"])
+                return LLMResult(None,[LLMToolCall("loss-1","find_loss_cases",{"date_from":"2026-12-01","date_to":"2026-12-01"})],[])
+            return LLMResult("Показываю 1 случай для проверки.")
+    service=AnalystService(repo,FakeTools(),CaseProvider(),Settings(_env_file=None),loss_workflow=workflow)
+    result=await service.send(actor,repo.session.id,"Кому стоит уделить внимание?",date(2026,12,1),date(2026,12,1))
+    assert result.action.items[0].phone==card["phone"]
+    assert result.assistant_message.content=="Показываю 1 случай для проверки."
 
 @pytest.mark.asyncio
 async def test_service_runs_allowlisted_tool_and_returns_independent_sources() -> None:
