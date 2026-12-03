@@ -22,8 +22,9 @@ Lead with the conclusion, then concise evidence and a practical next action. Do 
 
 class AnalystService:
     def __init__(self, repository: AnalystRepository, tools: AnalystToolRegistry,
-                 provider: LLMProvider, settings: Settings) -> None:
+                 provider: LLMProvider, settings: Settings, loss_workflow=None) -> None:
         self.repository, self.tools, self.provider, self.settings = repository, tools, provider, settings
+        self.loss_workflow = loss_workflow
 
     async def create_session(self, user: User, title: str, branch_id: UUID | None) -> ChatSessionResponse:
         self._validate_branch(user, branch_id)
@@ -51,6 +52,10 @@ class AnalystService:
         today = datetime.now(UTC).date(); default_to = date_to or today; default_from = date_from or (default_to - timedelta(days=29))
         if default_from > default_to or (default_to-default_from).days > 366:
             raise AppError("AI_DATE_RANGE_INVALID", "Период должен быть корректным и не длиннее 366 дней", 422)
+        if self.loss_workflow is not None:
+            result = await self.loss_workflow.handle(user, session, content, default_from, default_to)
+            if result is not None:
+                return ChatTurnResponse(user_message=self._message(result["user_message"]), assistant_message=self._message(result["assistant_message"]), action=result["action"])
         history = await self.repository.messages(user.tenant_id, session.id, 30)
         user_message = await self.repository.add_message(tenant_id=user.tenant_id, session=session,
             user_id=user.id, role="user", content=safe_content)
@@ -113,6 +118,10 @@ class AnalystService:
     @staticmethod
     def _validate_branch(user: User, branch_id: UUID | None) -> None:
         allowed={link.branch_id for link in user.branch_links}
+        if user.role in {UserRole.ADMINISTRATOR,UserRole.SALES_MANAGER} and not allowed:
+            raise AppError("BRANCH_SCOPE_EMPTY", "Пользователю не назначен филиал", 403)
+        if branch_id is None and allowed:
+            raise AppError("BRANCH_REQUIRED", "Выберите доступный филиал", 422)
         if branch_id is not None and allowed and branch_id not in allowed:
             raise AppError("BRANCH_FORBIDDEN","Branch is outside your access scope",403)
         if branch_id is None and user.role in {UserRole.ADMINISTRATOR,UserRole.SALES_MANAGER} and not allowed:

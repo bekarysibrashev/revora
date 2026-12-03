@@ -23,3 +23,10 @@ async def send_message(session_id:UUID,payload:ChatMessageCreate,user:CurrentUse
 @router.post("/sessions/{session_id}/archive",response_model=ArchiveResponse)
 async def archive_session(session_id:UUID,user:CurrentUser,service:Service):
     await service.archive(user,session_id);return ArchiveResponse()
+
+@router.post("/loss-actions/{message_id}/{decision}")
+async def confirm_loss_action(message_id:UUID,decision:str,user:CurrentUser,service:Service):
+    from app.core.errors import AppError
+    if decision not in {"confirm", "cancel"} or service.loss_workflow is None:
+        raise AppError("INVALID_ACTION", "Действие недоступно", 422)
+    return await service.loss_workflow.confirm(user,message_id,cancel=decision=="cancel")

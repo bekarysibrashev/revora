@@ -4,6 +4,7 @@ from app.core.config import Settings, get_settings
 from app.modules.ai.analyst.repository import AnalystRepository
 from app.modules.ai.analyst.service import AnalystService
 from app.modules.ai.analyst.tools import AnalystToolRegistry
+from app.modules.ai.analyst.loss_workflow import LossChatWorkflow
 from app.modules.ai.llm_provider import GroqChatCompletionsProvider, OpenAIResponsesProvider
 from app.modules.auth.dependencies import SessionDependency
 from app.modules.contacts.repository import ContactRepository
@@ -38,7 +39,8 @@ def build_analyst_service(session, settings: Settings) -> AnalystService:
             base_url=settings.openai_base_url,
             timeout_seconds=settings.ai_request_timeout_seconds,
         )
-    return AnalystService(AnalystRepository(session),tools,provider,settings)
+    repository = AnalystRepository(session)
+    return AnalystService(repository,tools,provider,settings,LossChatWorkflow(session,repository,settings))
 
 
 def get_analyst_service(session: SessionDependency, settings: Annotated[Settings,Depends(get_settings)]) -> AnalystService:

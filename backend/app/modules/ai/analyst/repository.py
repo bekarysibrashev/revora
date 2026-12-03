@@ -23,15 +23,17 @@ class AnalystRepository:
             AIChatSession.id == session_id))
 
     async def messages(self, tenant_id: UUID, session_id: UUID, limit: int = 100) -> list[AIChatMessage]:
-        return list((await self.session.scalars(select(AIChatMessage).where(
+        items = list((await self.session.scalars(select(AIChatMessage).where(
             AIChatMessage.tenant_id == tenant_id, AIChatMessage.session_id == session_id
-        ).order_by(AIChatMessage.created_at.asc()).limit(limit))).all())
+        ).order_by(AIChatMessage.created_at.desc(), AIChatMessage.id.desc()).limit(limit))).all())
+        return list(reversed(items))
 
     async def add_message(self, *, tenant_id: UUID, session: AIChatSession, user_id: UUID | None,
                           role: str, content: str, sources: list | None = None,
                           tool_calls: list | None = None, model: str | None = None,
                           input_tokens: int | None = None, output_tokens: int | None = None) -> AIChatMessage:
         message = AIChatMessage(tenant_id=tenant_id, session_id=session.id, user_id=user_id,
+            created_at=datetime.now(UTC),
             role=role, content=content, sources=sources or [], tool_calls=tool_calls or [],
             model=model, input_tokens=input_tokens, output_tokens=output_tokens)
         self.session.add(message); session.last_message_at = datetime.now(UTC)

@@ -55,6 +55,28 @@ class ChatMessageList(BaseModel):
 class ChatTurnResponse(BaseModel):
     user_message: ChatMessageResponse
     assistant_message: ChatMessageResponse
+    action: "LossCasesAction | LossTaskAction | None" = None
+
+class LossCaseCard(BaseModel):
+    id: UUID
+    phone: str | None
+    reason: str
+    event_at: str
+    next_action: str
+
+class LossCasesAction(BaseModel):
+    type: str = "loss_cases"
+    items: list[LossCaseCard]
+    date_from: date
+    date_to: date
+
+class LossTaskAction(BaseModel):
+    type: str = "loss_task"
+    id: UUID
+    assignee_name: str
+    title: str
+    description: str
+    omitted: int
 
 class ArchiveResponse(BaseModel):
     message: str = "Session archived"
