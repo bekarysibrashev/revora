@@ -89,6 +89,11 @@ class LossChatWorkflow:
             return None
         if is_task:
             return await self.prepare(user, chat, content, latest)
+        # Let the model resolve colloquial/misspelled dates through the
+        # bounded tool instead of silently using the dashboard's date range.
+        named_date = re.search(r"\bза\s+\d{1,2}\s+([а-яё]+)", content, re.I)
+        if named_date and named_date[1].lower() not in MONTHS:
+            return None
         today = datetime.now(ZoneInfo(self.settings.timezone)).date()
         date_from, date_to = resolve_period(content, today, date_from, date_to)
         data, action, payload = await self.report(user, chat, date_from, date_to)

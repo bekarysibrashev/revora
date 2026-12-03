@@ -48,6 +48,13 @@ def test_assignee_not_substring_or_ambiguous():
     assert match_employee("Айгуль Садыкова", [first]) is first
     assert match_employee("Айгуль Садыкова", [first, other]) is first
 
+@pytest.mark.asyncio
+async def test_misspelled_date_is_delegated_to_model_not_silently_replaced():
+    w,u,c,item,e=setup()
+    result=await w.handle(u,c,"Так за 1 декаря какие есть клиенты отмененные",date(2026,11,1),date(2026,12,3))
+    assert result is None
+    w.fetch_items.assert_not_awaited()
+
 
 @pytest.mark.asyncio
 async def test_list_keeps_phones_out_of_model_history_and_persisted_metadata():
