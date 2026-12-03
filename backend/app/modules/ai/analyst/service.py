@@ -120,7 +120,7 @@ class AnalystService:
         allowed={link.branch_id for link in user.branch_links}
         if user.role in {UserRole.ADMINISTRATOR,UserRole.SALES_MANAGER} and not allowed:
             raise AppError("BRANCH_SCOPE_EMPTY", "Пользователю не назначен филиал", 403)
-        if branch_id is None and allowed:
+        if branch_id is None and allowed and user.role != UserRole.OWNER:
             raise AppError("BRANCH_REQUIRED", "Выберите доступный филиал", 422)
         if branch_id is not None and allowed and branch_id not in allowed:
             raise AppError("BRANCH_FORBIDDEN","Branch is outside your access scope",403)
