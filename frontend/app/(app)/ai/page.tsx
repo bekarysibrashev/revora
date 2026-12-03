@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, apiBinary } from "@/shared/api-client";
 import { DataState, Metric, PageHeader } from "@/shared/ui";
+import ClinicReports from "./ClinicReports";
 
 type Criterion = { name: string; weight: number; description: string };
 type RuleSet = { id: string; version: number; name: string; success_definition: string; partial_success_definition: string; loss_definition: string; criteria: Criterion[]; loss_reasons: string[] };
@@ -59,7 +60,9 @@ const outcomeLabel = (value: string | null) => ({ Success: "Состоялся",
 const analysisLabel = (value: string | null) => ({ pending: "Ожидает", queued: "В очереди", retrying: "Повторная попытка", waiting_for_recording: "Ждёт запись", processing: "Анализируется", ready: "Готов", needs_review: "Нужна проверка", skipped_short: "Не длиннее 10 сек.", failed: "Ошибка" }[value || ""] || "Правила не заданы");
 const durationLabel = (seconds: number | null) => seconds == null ? "—" : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
-export default function AiPage() {
+export default function AiPage() { return <ClinicReports />; }
+
+function LegacyCallControlPage() {
   const client = useQueryClient();
   const [callPage, setCallPage] = useState(1);
   const [extension, setExtension] = useState("");
