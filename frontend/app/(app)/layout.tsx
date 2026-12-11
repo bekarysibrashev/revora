@@ -17,6 +17,7 @@ type NavItem = { href: string; label: string; mark: string; roles: Role[] };
 type NavGroup = { label: string; mark: string; items: NavItem[] };
 
 const coreItems: NavItem[] = [
+  { href: "/agents", label: "ИИ-отдел", mark: "ИИ", roles: ["owner"] },
   { href: "/dashboard", label: "Обзор", mark: "О", roles: ["owner", "manager", "administrator"] },
   { href: "/losses", label: "Карта потерь", mark: "₸", roles: ["owner", "manager", "administrator"] },
   { href: "/contacts", label: "Новые обращения", mark: "НО", roles: ["owner", "manager", "administrator"] },
