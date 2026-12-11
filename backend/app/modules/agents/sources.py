@@ -53,6 +53,21 @@ def source(key, payload, as_of=None, note=""):
             "note": note, "payload": payload}
 
 
+def marketing_evidence(payload):
+    """Keep measurements, not upstream heuristic advice, as model evidence."""
+    payload = dict(payload)
+    payload.pop("recommendations", None)
+    payload.pop("alerts", None)
+    payload["interpretation_limits"] = [
+        "Ноль leads не равен нулю WhatsApp-диалогов: это разные события Meta.",
+        "purchases и attributed_revenue не доказывают отсутствие оплат клиники; нужна проверенная атрибуция.",
+        "Ноль landing_page_views не является проблемой для рекламы с переходом сразу в WhatsApp.",
+        "Без согласованного KPI, достаточной выборки и проверки отслеживания нельзя рекомендовать остановку или изменение бюджета.",
+        "Не оценивай конверсию как низкую или высокую без предоставленного целевого значения или сопоставимого ориентира.",
+    ]
+    return payload
+
+
 class Collector:
     def __init__(self, session, settings, timezone):
         self.session, self.settings, self.timezone = session, settings, timezone
@@ -91,8 +106,9 @@ class Collector:
     async def marketing(self, user, run):
         report = await MarketingService(MarketingRepository(self.session)).meta_overview(
             user, run.date_from, run.date_to)
-        return source("marketing", report.model_dump(mode="json"), report.data_as_of,
-                      "Лиды Meta не равны пациентам или оплатам. Списки ограничены первыми 10 элементами.")
+        payload = marketing_evidence(report.model_dump(mode="json"))
+        return source("marketing", payload, report.data_as_of,
+                      "Лиды Meta не равны пациентам или оплатам. Нули оплат без атрибуции не доказывают отсутствие продаж. Списки ограничены первыми 10 элементами.")
 
     async def sales(self, user, run):
         report = await SalesService(SalesRepository(self.session)).overview(

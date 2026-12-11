@@ -11,11 +11,21 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.modules.agents.contracts import AGENTS, RunRequest
 from app.modules.agents.runtime import analyze, payload_for, require_owner, reserve, validate_report
-from app.modules.agents.sources import bounded, source
+from app.modules.agents.sources import bounded, source, marketing_evidence
 from app.modules.auth.models import UserRole
 
 
 SOURCES = [{"id": "marketing", "payload": {"spend": 120}, "data_as_of": None}]
+
+
+def test_marketing_uses_measurements_not_upstream_advice():
+    original = {"leads": 0, "conversations_started": 3, "purchases": 0,
+                "recommendations": [{"action": "pause"}], "alerts": ["bad"]}
+    result = marketing_evidence(original)
+    assert "recommendations" not in result and "alerts" not in result
+    assert result["conversations_started"] == 3
+    assert len(result["interpretation_limits"]) == 5
+    assert "recommendations" in original
 
 
 def report(ref="marketing"):
