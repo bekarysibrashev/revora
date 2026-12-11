@@ -53,6 +53,25 @@ def source(key, payload, as_of=None, note=""):
             "note": note, "payload": payload}
 
 
+def department_digest(rows):
+    reports, seen = [], set()
+    for row in rows:
+        if row.agent in seen:
+            continue
+        seen.add(row.agent)
+        report = row.report or {}
+        reports.append({"agent": row.agent,
+            "period": [str(row.date_from), str(row.date_to)],
+            "created_at": row.created_at.isoformat(),
+            "summary": str(report.get("summary", ""))[:200],
+            "limitations": [str(x)[:100] for x in report.get("limitations", [])[:2]],
+            "proposals": [{"title": str(f.get("title", ""))[:60],
+                "action": str(f.get("proposed_action", ""))[:90]}
+                for f in report.get("findings", [])[:2]],
+            "digest_only": True})
+    return {"reports": reports, "partial_reports": True}
+
+
 def marketing_evidence(payload):
     """Keep measurements, not upstream heuristic advice, as model evidence."""
     payload = dict(payload)
@@ -187,8 +206,7 @@ class Collector:
         rows = (await self.session.scalars(select(AgentRun).where(
             AgentRun.tenant_id == user.tenant_id, AgentRun.id != run.id,
             AgentRun.agent != "director", AgentRun.status == "completed",
+            AgentRun.date_from == run.date_from, AgentRun.date_to == run.date_to,
         ).order_by(AgentRun.created_at.desc()).limit(10))).all()
-        return source("department", {"reports": [{
-            "agent": x.agent, "period": [str(x.date_from), str(x.date_to)],
-            "created_at": x.created_at.isoformat(), "report": x.report,
-        } for x in rows]}, note="Предыдущие отчёты — выводы ИИ, а не новые первичные факты.")
+        return source("department", department_digest(rows),
+            note="Краткие выдержки последних отчётов каждого направления за тот же период; выводы ИИ, не первичные факты. Полные отчёты доступны отдельно.")

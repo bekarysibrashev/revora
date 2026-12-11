@@ -11,7 +11,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.modules.agents.contracts import AGENTS, RunRequest
 from app.modules.agents.runtime import analyze, payload_for, require_owner, reserve, validate_report
-from app.modules.agents.sources import bounded, source, marketing_evidence
+from app.modules.agents.sources import bounded, source, marketing_evidence, department_digest
 from app.modules.auth.models import UserRole
 
 
@@ -26,6 +26,19 @@ def test_marketing_uses_measurements_not_upstream_advice():
     assert result["conversations_started"] == 3
     assert len(result["interpretation_limits"]) == 5
     assert "recommendations" in original
+
+
+def test_director_digest_fits_and_deduplicates():
+    from datetime import datetime, UTC
+    rows = [SimpleNamespace(agent=key, date_from=date(2026, 12, 1),
+        date_to=date(2026, 12, 11), created_at=datetime.now(UTC),
+        report={"summary": "Я" * 3000, "limitations": ["Я" * 3000] * 8,
+                "findings": [{"title": "Я" * 1000, "proposed_action": "Я" * 1000}] * 8})
+        for key in ["marketing", "sales", "calls", "whatsapp", "data_quality", "sales"]]
+    digest = department_digest(rows)
+    assert len(digest["reports"]) == 5
+    assert "available_but_too_large" not in source("department", digest)["payload"]
+    assert len(json.dumps(digest, ensure_ascii=False).encode()) < 11000
 
 
 def report(ref="marketing"):
