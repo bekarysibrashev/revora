@@ -23,8 +23,15 @@ from app.modules.whatsapp.security import decrypt_contact
 
 
 def clean_text(value):
-    value = redact_personal_data(str(value))[0]
-    return re.sub(r"(?:sk-[\w-]{12,}|rvo1\.[\w.-]+|Bearer\s+\S+)", "[SECRET]", value)
+    value = str(value)
+    # Remove secrets before PII and truncation: neither may split a credential.
+    value = re.sub(r"(?:sk-[\w-]{12,}|rvo1\.[\w.-]+|Bearer\s+\S+|\b\d{6,12}:[A-Za-z0-9_-]{25,})",
+                   "[SECRET]", value, flags=re.IGNORECASE)
+    value = re.sub(r"(?i)((?:api[_ -]?key|access[_ -]?token|password|пароль|токен|секрет)\s*[:=]\s*)[\"']?[^\s\"'&,;]+",
+                   r"\1[SECRET]", value)
+    value = re.sub(r"(?<!\w)(?:\+?7|8)(?:[\s().-]*\d){10}(?!\d)",
+                   "[ТЕЛЕФОН УДАЛЁН]", value)
+    return redact_personal_data(value)[0]
 
 
 def bounded(value, depth=0):
@@ -39,7 +46,7 @@ def bounded(value, depth=0):
             result.append({"omitted_items": len(value)-10})
         return result
     if isinstance(value, str):
-        return clean_text(value[:1000])
+        return clean_text(value)[:1000]
     return value
 
 

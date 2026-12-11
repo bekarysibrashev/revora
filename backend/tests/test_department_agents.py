@@ -11,11 +11,23 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.modules.agents.contracts import AGENTS, RunRequest
 from app.modules.agents.runtime import analyze, payload_for, require_owner, reserve, validate_report
-from app.modules.agents.sources import bounded, source, marketing_evidence, department_digest
+from app.modules.agents.sources import bounded, source, marketing_evidence, department_digest, clean_text
 from app.modules.auth.models import UserRole
 
 
 SOURCES = [{"id": "marketing", "payload": {"spend": 120}, "data_as_of": None}]
+
+
+@pytest.mark.parametrize("value", ["+7 (701) 123-45-67", "87011234567", "+7 (7021) 529747",
+    "sk-abcdefghijklmnopqrst", "Bearer abcdefghijklmnop", "password=private-value",
+    "токен: private-value", "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijk"])
+def test_conversation_identifiers_and_secrets_are_removed(value):
+    assert value not in clean_text("Разговор: " + value)
+
+
+def test_redaction_precedes_length_limit():
+    result = bounded("а" * 995 + "+77011234567")
+    assert "+7701" not in result
 
 
 def test_marketing_uses_measurements_not_upstream_advice():
