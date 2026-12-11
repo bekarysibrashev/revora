@@ -10,7 +10,7 @@ import pytest
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.modules.agents.contracts import AGENTS, SCHEDULED_AGENTS, RunRequest
-from app.modules.agents.runtime import analyze, payload_for, require_owner, reserve, validate_report
+from app.modules.agents.runtime import INSTRUCTIONS, analyze, payload_for, require_owner, reserve, validate_report
 from app.modules.agents.sources import bounded, source, marketing_evidence, department_digest, clean_text
 from app.modules.auth.models import UserRole
 
@@ -64,6 +64,8 @@ def test_roles_and_periods():
     assert len(AGENTS) == 6
     assert SCHEDULED_AGENTS == ("data_quality", "marketing", "sales", "calls", "director")
     assert "whatsapp" not in SCHEDULED_AGENTS
+    assert "Пустой calls" in INSTRUCTIONS
+    assert "«сегодня»" in INSTRUCTIONS
     for role in [UserRole.MANAGER, UserRole.ADMINISTRATOR, UserRole.SALES_MANAGER]:
         with pytest.raises(AppError):
             require_owner(SimpleNamespace(is_active=True, role=role))

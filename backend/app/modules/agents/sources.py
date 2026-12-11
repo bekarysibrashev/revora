@@ -186,7 +186,7 @@ class Collector:
             "summary": a.summary if self.settings.department_allow_conversation_text else None,
             "recommendations": a.recommendations if self.settings.department_allow_conversation_text else None,
         } for a, at in rows]}, max((a.updated_at for a, _ in rows), default=None),
-            "До 10 последних результатов. Ошибка распознавания не доказывает ошибку сотрудника.")
+            "Альтернативный поток аналитики звонков; не обозначает отдел продаж или должности. До 10 последних результатов. Пустой поток не означает отсутствие звонков в других источниках. Ошибка распознавания не доказывает ошибку сотрудника.")
 
     async def clinic_calls(self, user, run):
         start, end = self.bounds(run)
@@ -207,7 +207,7 @@ class Collector:
                           **{k: data.get(k) for k in keys}})
         return source("clinic_calls", {"items": items, "sample_only": True},
             max((x.received_at for x in rows), default=None),
-            "Отобрано по ДАТЕ ПОЛУЧЕНИЯ отчёта, не по дате звонка. До 10 отчётов.")
+            "Отобрано по ДАТЕ ПОЛУЧЕНИЯ отчёта, не по дате звонка. До 10 отчётов. Относительные сроки в тексте разговора (например, «сегодня») нельзя относить к текущей дате без времени звонка.")
 
     async def department(self, user, run):
         rows = (await self.session.scalars(select(AgentRun).where(
