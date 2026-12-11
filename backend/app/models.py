@@ -58,4 +58,6 @@ from app.modules.whatsapp.models import (
     WhatsAppQrSession,
 )
 
+from app.modules.agents.models import AgentRun, AgentSchedule
+
 __all__ = [name for name in globals() if not name.startswith("_")]

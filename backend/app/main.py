@@ -19,6 +19,8 @@ from app.core.errors import AppError
 from app.core.database import AsyncSessionFactory
 from app.cli.create_initial_owner import ensure_initial_owner
 from app.modules.admin.router import router as admin_router
+from app.modules.agents.router import router as agents_router
+from app.modules.agents.worker import DepartmentWorker
 from app.modules.analytics.router import router as analytics_router
 from app.modules.auth.router import router as auth_router
 from app.modules.dashboard.router import router as dashboard_router
@@ -57,6 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     knowledge_sheet_worker = EmbeddedKnowledgeSheetWorker(settings)
     whatsapp_operations_worker = EmbeddedWhatsAppOperationsWorker(settings)
     telegram_worker = EmbeddedTelegramWorker(settings)
+    department_worker = DepartmentWorker(settings)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -91,6 +94,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         knowledge_sheet_worker.start()
         whatsapp_operations_worker.start()
         telegram_worker.start()
+        department_worker.start()
         try:
             yield
         finally:
@@ -99,6 +103,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await knowledge_sheet_worker.stop()
             await whatsapp_operations_worker.stop()
             await telegram_worker.stop()
+            await department_worker.stop()
             logger.info("Stopping %s", settings.app_name)
 
     application = FastAPI(
@@ -175,6 +180,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(tenancy_router, prefix=settings.api_v1_prefix)
     application.include_router(telegram_router, prefix=settings.api_v1_prefix)
     application.include_router(admin_router, prefix=settings.api_v1_prefix)
+    application.include_router(agents_router, prefix=settings.api_v1_prefix)
     application.include_router(analytics_router, prefix=settings.api_v1_prefix)
     application.include_router(integrations_router, prefix=settings.api_v1_prefix)
     application.include_router(finance_router, prefix=settings.api_v1_prefix)

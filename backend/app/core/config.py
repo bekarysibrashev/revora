@@ -24,6 +24,12 @@ class Settings(BaseSettings):
     debug: bool = False
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     api_v1_prefix: str = "/api/v1"
+    # Department is opt-in, with a dedicated low-cost model and bounded requests.
+    department_worker_enabled: bool = False
+    department_tenant_slug: str = ""
+    department_monthly_limit_kzt: int = Field(default=100000, ge=0, le=100000)
+    department_model: Literal["gpt-4.1-mini"] = "gpt-4.1-mini"
+    department_allow_conversation_text: bool = False
     timezone: str = "Asia/Almaty"
 
     database_url: str = "postgresql+asyncpg://revora:revora@localhost:5432/revora"
