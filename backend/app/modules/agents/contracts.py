@@ -12,6 +12,9 @@ AGENTS = {
     "data_quality": ("Контроль данных", "Свежесть и полнота подключённых источников"),
     "director": ("Руководитель отдела", "Приоритеты и проверка результатов работы отдела"),
 }
+# WhatsApp is intentionally excluded until its source is connected and verified.
+# The director must run last so it can read the other reports for this period.
+SCHEDULED_AGENTS = ("data_quality", "marketing", "sales", "calls", "director")
 AgentKey = Literal["marketing", "sales", "whatsapp", "calls", "data_quality", "director"]
 
 

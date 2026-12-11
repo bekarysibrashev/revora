@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import selectinload
 
 from app.core.errors import AppError
-from app.modules.agents.contracts import AGENTS, AgentReport
+from app.modules.agents.contracts import AGENTS, SCHEDULED_AGENTS, AgentReport
 from app.modules.agents.models import AgentRun, AgentSchedule
 from app.modules.agents.sources import Collector
 from app.modules.auth.models import User, UserRole
@@ -105,7 +105,7 @@ async def schedule_due(session, tenant, now):
         schedule.enabled = False
         return
     today = now.astimezone(ZoneInfo(tenant.timezone)).date()
-    for agent in AGENTS:
+    for agent in SCHEDULED_AGENTS:
         await enqueue(session, user, agent, today-timedelta(days=7), today-timedelta(days=1),
                       f"schedule:{today}:{agent}")
     schedule.next_run_at = now + timedelta(hours=schedule.interval_hours)

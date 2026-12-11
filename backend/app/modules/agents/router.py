@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
-from app.modules.agents.contracts import AGENTS, RunRequest, ScheduleRequest, TaskRequest
+from app.modules.agents.contracts import AGENTS, SCHEDULED_AGENTS, RunRequest, ScheduleRequest, TaskRequest
 from app.modules.agents.models import AgentRun, AgentSchedule
 from app.modules.agents.runtime import enqueue, require_owner, RESERVATION_KZT
 from app.modules.auth.dependencies import CurrentUser, SessionDependency
@@ -51,6 +51,7 @@ async def overview(user: CurrentUser, session: SessionDependency, settings: Conf
     schedule = await session.get(AgentSchedule, user.tenant_id)
     return {
         "agents": [{"key": k, "title": v[0], "objective": v[1]} for k, v in AGENTS.items()],
+        "scheduled_agents": list(SCHEDULED_AGENTS),
         "runs": [present(run) for run in runs],
         "worker_configured": settings.department_worker_enabled and tenant.slug == settings.department_tenant_slug,
         "provider_configured": bool(settings.openai_api_key.get_secret_value()),
