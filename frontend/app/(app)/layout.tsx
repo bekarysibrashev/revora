@@ -73,7 +73,7 @@ function NavLink({
   close(): void;
 }) {
   return (
-    <Link href={item.href} onClick={close} className={active ? "active" : ""}>
+    <Link href={item.href} onClick={close} className={active ? "active" : ""} aria-current={active ? "page" : undefined}>
       <span>{item.mark}</span>
       {item.label}
     </Link>

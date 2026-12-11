@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "@/styles/globals.css";
+import "@/styles/readability.css";
 import { AppProviders } from "@/modules/auth";
 import { Suspense } from "react";
 
