@@ -61,7 +61,16 @@ class LossService:
             user.tenant_id, date_from, date_to, branch_id
         )
         phones = await self._contact_phones(user, records)
-        items = [self._response(item, contact_phone=phones.get(item.id)) for item in records]
+        call_signals = await self.repository.call_recovery_signals(user.tenant_id, records)
+        items = [
+            self._response(
+                item,
+                contact_phone=phones.get(item.id),
+                call_intelligence=call_signals.get(item.id),
+            )
+            for item in records
+        ]
+        items.sort(key=lambda item: item.priority_score, reverse=True)
         return LossMapResponse(
             summary=LossMapSummary(
                 estimated_total=totals.estimated_total,
@@ -90,6 +99,12 @@ class LossService:
         item = await self.repository.get(user.tenant_id, opportunity_id)
         if item is None:
             raise AppError("LOSS_NOT_FOUND", "Loss opportunity not found", 404)
+        if payload.status in {"booked", "recovered"}:
+            raise AppError(
+                "LOSS_1C_CONFIRMATION_REQUIRED",
+                "Booking, visit or payment must be confirmed by 1C",
+                409,
+            )
         allowed = {link.branch_id for link in user.branch_links}
         if user.role == UserRole.ADMINISTRATOR and item.branch_id not in allowed:
             raise AppError("BRANCH_FORBIDDEN", "Opportunity is outside your branch scope", 403)
@@ -158,7 +173,13 @@ class LossService:
 
     async def _contact_phones(self, user: User, records) -> dict[UUID, str]:
         ciphertexts = await self.repository.contact_phone_ciphertexts(user.tenant_id, records)
-        secret = (self.settings or get_settings()).patient_data_key.get_secret_value()
+        patient_data_key = getattr(self.settings or get_settings(), "patient_data_key", None)
+        secret = patient_data_key.get_secret_value() if patient_data_key is not None else ""
+        if not secret:
+            # Deployments using the legacy 1C contract have only phone hashes.
+            # The map remains usable for matching call reports and simply does
+            # not expose a callback number until PATIENT_DATA_KEY is configured.
+            return {}
         phones: dict[UUID, str] = {}
         for opportunity_id, ciphertext in ciphertexts.items():
             try:
@@ -172,7 +193,28 @@ class LossService:
         return phones
 
     @staticmethod
-    def _response(item, contact_phone: str | None = None) -> LossOpportunityResponse:
+    def _response(
+        item,
+        contact_phone: str | None = None,
+        call_intelligence: dict[str, object] | None = None,
+    ) -> LossOpportunityResponse:
+        priority_score, priority_level, priority_reasons = LossService._priority(
+            item, contact_phone, call_intelligence
+        )
+        amount_level, amount_low, amount_high = LossService._amount_level(item)
+        recommended_action = item.recommended_action
+        signals = (call_intelligence or {}).get("signals")
+        if isinstance(signals, dict):
+            if signals.get("eligible") is False:
+                recommended_action = "Проверить отчёт звонка вручную."
+            else:
+                recommended_action = {
+                    "call_back": "Перезвонить пациенту и зафиксировать результат.",
+                    "send_available_times": "Предложить пациенту два доступных времени.",
+                    "confirm_booking_in_1c": "Проверить, создана ли согласованная запись в 1С.",
+                    "manual_review": "Проверить отчёт звонка вручную.",
+                    "do_not_contact": "Не связываться: пациент попросил исключить контакты.",
+                }.get(str(signals.get("next_action")), recommended_action)
         return LossOpportunityResponse(
             id=item.id,
             branch_id=item.branch_id,
@@ -182,7 +224,7 @@ class LossService:
             status=item.status,
             title=item.title,
             description=item.description,
-            recommended_action=item.recommended_action,
+            recommended_action=recommended_action,
             entity_type=item.entity_type,
             entity_id=item.entity_id,
             estimated_amount=item.estimated_amount,
@@ -191,8 +233,97 @@ class LossService:
             confidence=item.confidence,
             evidence=item.evidence,
             contact_phone=contact_phone,
+            call_intelligence=call_intelligence,
+            priority_score=priority_score,
+            priority_level=priority_level,
+            priority_reasons=priority_reasons,
+            amount_level=amount_level,
+            amount_range_low=amount_low,
+            amount_range_high=amount_high,
             detected_at=item.detected_at,
             last_detected_at=item.last_detected_at,
+        )
+
+    @staticmethod
+    def _priority(item, contact_phone, call_intelligence) -> tuple[int, str, list[str]]:
+        raw_signals = (call_intelligence or {}).get("signals")
+        raw_signals = raw_signals if isinstance(raw_signals, dict) else {}
+        if item.status in {"booked", "recovered", "dismissed"}:
+            return 0, "excluded", ["Цепочка уже закрыта"]
+        if raw_signals.get("do_not_contact") is True:
+            return 0, "excluded", ["Пациент попросил больше не связываться"]
+        signals = raw_signals if raw_signals.get("eligible") is not False else {}
+
+        score = 25 if item.status == "in_progress" else 35
+        reasons: list[str] = []
+        if item.severity == "critical":
+            score += 20
+            reasons.append("Критический обрыв цепочки")
+        if contact_phone:
+            score += 10
+            reasons.append("Телефон доступен")
+        else:
+            reasons.append("Нет доступного номера")
+
+        attempts = int((call_intelligence or {}).get("attempts") or 0)
+        if attempts == 0:
+            score += 15
+            reasons.append("Попыток связаться ещё не было")
+        elif attempts <= 2:
+            score += 8
+            reasons.append(f"Попыток связаться: {attempts}")
+        else:
+            score -= 10
+            reasons.append(f"Уже было попыток: {attempts}")
+
+        if signals.get("appointment_status") == "accepted":
+            score += 20
+            reasons.append("В звонке согласована запись")
+        elif signals.get("customer_intent") == "high":
+            score += 10
+            reasons.append("Высокое намерение пациента")
+        elif signals.get("customer_intent") == "medium":
+            score += 5
+            reasons.append("Среднее намерение пациента")
+
+        visit_count = int(item.evidence.get("patient_visit_count") or 0)
+        if visit_count > 0:
+            score += 5
+            reasons.append(f"Пациент уже посещал клинику: {visit_count}")
+        if item.evidence.get("doctor_name") or item.evidence.get("direction_name"):
+            score += 3
+            reasons.append("Врач или направление определены")
+
+        raw_event_at = item.evidence.get("starts_at") or item.evidence.get("created_at")
+        try:
+            event_at = datetime.fromisoformat(str(raw_event_at))
+            if event_at.tzinfo is None:
+                event_at = event_at.replace(tzinfo=UTC)
+            age_days = max(0, (datetime.now(UTC) - event_at).days)
+            if age_days <= 14:
+                score += 15
+                reasons.append("Событие произошло недавно")
+            elif age_days <= 45:
+                score += 8
+                reasons.append(f"Прошло {age_days} дней")
+        except (TypeError, ValueError):
+            pass
+
+        score = max(0, min(100, score))
+        level = "critical" if score >= 80 else "high" if score >= 60 else "medium" if score >= 35 else "low"
+        return score, level, reasons[:4]
+
+    @staticmethod
+    def _amount_level(item) -> tuple[str, Decimal | None, Decimal | None]:
+        amount = Decimal(item.estimated_amount or 0)
+        if amount <= ZERO:
+            return "unknown", None, None
+        if item.evidence.get("estimation_basis") == "actual_1c_amount":
+            return "confirmed", amount, amount
+        return (
+            "forecast",
+            (amount * Decimal("0.75")).quantize(Decimal("0.01")),
+            (amount * Decimal("1.25")).quantize(Decimal("0.01")),
         )
 
     @staticmethod

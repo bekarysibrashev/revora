@@ -16,11 +16,16 @@ from app.core.errors import AppError
 from app.modules.ai.call_quality.audio import ALLOWED_AUDIO_TYPES
 from app.modules.ai.call_quality.intelligence import CallIntelligenceError
 from app.modules.ai.call_quality.defaults import ensure_default_rule_set
+from app.modules.ai.call_quality.merge import (
+    SpeakerSegment, plain_transcript, render_dialogue, resolved_speakers,
+    speaker_stats, utterances_from_segments,
+)
 from app.modules.ai.call_quality.models import CallQualityAnalysis
 from app.modules.ai.call_quality.pipeline import CallQualityPipeline
 from app.modules.ai.call_quality.schemas import (
     CallAnalysisResponse, CallerContactListResponse, CallListResponse, CallQualityStatusResponse,
-    CallLabResponse, CallLabSegment, ManualTestResponse, OperatorPerformanceResponse,
+    CallLabResponse, CallLabSegment, CallLabSpeakerStat, CallLabStage,
+    ManualTestResponse, OperatorPerformanceResponse,
     RuleSetRequest, RuleSetResponse,
 )
 from app.modules.ai.call_quality.service import CallQualityService
@@ -269,7 +274,7 @@ async def lab_transcription(
         raise AppError("CALL_RULE_SET_MISSING", "A call quality rule set could not be created", 409)
     filename = Path(unquote(request.headers.get("x-filename", "lab-recording.mp3"))).name[:200]
     try:
-        transcript, report, _score, needs_review = await CallQualityPipeline(
+        transcript, report, verdict = await CallQualityPipeline(
             session, settings
         ).run_lab_audio(
             user.tenant_id,
@@ -286,15 +291,25 @@ async def lab_transcription(
         report.operator_speaker: "Администратор",
         report.customer_speaker: "Клиент",
     }
+    # Три блока собираются здесь, в памяти, и в базу не попадают: Revora
+    # намеренно не хранит расшифровки разговоров с пациентами, и это
+    # закреплено отдельным тестом на схему таблицы.
+    segments = [
+        SpeakerSegment(speaker=item.speaker, start=item.start, end=item.end)
+        for item in transcript.segments
+    ]
+    texts = [item.text for item in transcript.segments]
+    utterances = utterances_from_segments(segments, texts)
+    stats = speaker_stats(utterances)
     response.headers["Cache-Control"] = "no-store, private"
     response.headers["Pragma"] = "no-cache"
     return CallLabResponse(
-        status="needs_review" if needs_review else "ready",
+        status="needs_review" if verdict.needs_review else "ready",
         duration_seconds=transcript.duration,
         operator_speaker=report.operator_speaker,
         customer_speaker=report.customer_speaker,
         confidence=report.confidence,
-        needs_review=needs_review,
+        needs_review=verdict.needs_review,
         languages=report.languages,
         mixed_language=report.mixed_language,
         summary=report.summary,
@@ -308,4 +323,47 @@ async def lab_transcription(
             )
             for item in transcript.segments
         ],
+        raw_transcript=plain_transcript(texts),
+        dialogue=render_dialogue(utterances),
+        speaker_stats={
+            name: CallLabSpeakerStat(**values) for name, values in stats.items()
+        },
+        diarization_available=bool(resolved_speakers(utterances)),
+        score=verdict.score,
+        score_reason=verdict.score_reason,
+        roles_resolved=verdict.roles_resolved,
+        stages=_lab_stages(transcript, utterances, verdict),
     )
+
+
+def _lab_stages(transcript, utterances, verdict) -> list[CallLabStage]:
+    """Что отработало — то же, что показывал эталонный прототип."""
+    speakers = resolved_speakers(utterances)
+    return [
+        CallLabStage(
+            name="Расшифровка",
+            ok=bool(transcript.segments),
+            detail=f"{len(transcript.segments)} отрезков, "
+                   f"{transcript.duration:.1f} сек",
+        ),
+        CallLabStage(
+            name="Разделение голосов",
+            ok=bool(speakers),
+            detail=(
+                f"говорящих: {len(speakers)}"
+                if speakers
+                else "не выполнено — модель распознавания не вернула "
+                     "говорящих, расшифровка выше сделана без разделения"
+            ),
+        ),
+        CallLabStage(
+            name="Сборка реплик",
+            ok=bool(utterances),
+            detail=f"{len(utterances)} реплик",
+        ),
+        CallLabStage(
+            name="Оценка администратора",
+            ok=verdict.roles_resolved,
+            detail=verdict.score_reason or "выставлена",
+        ),
+    ]

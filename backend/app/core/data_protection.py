@@ -1,4 +1,9 @@
-"""Encryption helpers for reversible patient data shown to authorised staff."""
+"""Encryption helpers for sensitive data that must be reversible in the UI.
+
+Hashes are enough for matching, but not for an authorised clinic user to call
+the patient back. This module keeps the reversible value encrypted at rest
+and deliberately does not provide any logging side effects.
+"""
 
 import base64
 import hashlib

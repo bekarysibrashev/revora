@@ -10,8 +10,9 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.modules.finance.models import RevenueFact
+from app.modules.ai.call_quality.models import CallQualityAnalysis
 from app.modules.doctors.models import Doctor
+from app.modules.finance.models import RevenueFact
 from app.modules.losses.models import LossOpportunity
 from app.modules.reports.repository import OfficialReportsRepository
 from app.modules.sales.models import Appointment, Call, Lead, Patient, ServiceDirection
@@ -410,6 +411,8 @@ class LossRepository:
                         "funnel_stage": "visit",
                         "reason_code": row.status,
                         "proof": "no_later_active_appointment_in_imported_data",
+                        # The current 1C contract does not send a structured
+                        # cancellation reason. Never invent one from a call.
                         "cancellation_reason_available": False,
                     },
                 )
@@ -421,6 +424,14 @@ class LossRepository:
             Lead.patient_id.is_(None),
             Lead.created_at >= start,
             Lead.created_at < end,
+            # A missed inbound call already has a more precise response-stage
+            # case. Showing both cards would double-count one person.
+            ~exists(
+                select(Call.id).where(
+                    Call.tenant_id == Lead.tenant_id,
+                    Call.lead_id == Lead.id,
+                )
+            ),
         )
         if branch_id:
             lost_leads_query = lost_leads_query.where(Lead.branch_id == branch_id)
@@ -459,6 +470,7 @@ class LossRepository:
         missed_calls = select(
             Call.id,
             Call.branch_id,
+            Call.phone_hash,
             Call.started_at,
             Call.duration_seconds,
             Lead.assigned_user_id,
@@ -503,12 +515,17 @@ class LossRepository:
         )
         if branch_id:
             missed_calls = missed_calls.where(Call.branch_id == branch_id)
-        for row in (await self.session.execute(missed_calls)).all():
+        missed_call_rows = (await self.session.execute(missed_calls)).all()
+        for row in latest_event_per_episode(
+            missed_call_rows,
+            episode_key=lambda row: row.phone_hash,
+            occurred_at=lambda row: row.started_at,
+        ):
             estimate = contact_value
             estimate = max(ZERO, estimate)
             candidates.append(
                 LossCandidate(
-                    fingerprint=self._fingerprint(f"missed_call:{row.id}"),
+                    fingerprint=self._fingerprint(f"missed_call_episode:{row.phone_hash}"),
                     branch_id=row.branch_id,
                     loss_type="missed_call",
                     severity="critical",
@@ -520,6 +537,7 @@ class LossRepository:
                     estimated_amount=estimate,
                     confidence=Decimal("0.5000"),
                     evidence={
+                        "episode_kind": "phone",
                         "started_at": row.started_at.isoformat(),
                         "duration_seconds": row.duration_seconds or 0,
                         "response_sla_minutes": 30,
@@ -852,6 +870,25 @@ class LossRepository:
             )
             result.update({row.id: row.phone_e164_encrypted for row in rows.all()})
 
+        lead_ids = [
+            item.entity_id
+            for item in records
+            if item.entity_type == "lead" and item.entity_id is not None
+        ]
+        if lead_ids:
+            rows = await self.session.execute(
+                select(LossOpportunity.id, Patient.phone_e164_encrypted)
+                .join(Lead, Lead.id == LossOpportunity.entity_id)
+                .join(Patient, Patient.id == Lead.patient_id)
+                .where(
+                    LossOpportunity.tenant_id == tenant_id,
+                    LossOpportunity.id.in_([item.id for item in records]),
+                    Lead.id.in_(lead_ids),
+                    Patient.phone_e164_encrypted.is_not(None),
+                )
+            )
+            result.update({row.id: row.phone_e164_encrypted for row in rows.all()})
+
         call_ids = [
             item.entity_id
             for item in records
@@ -874,6 +911,90 @@ class LossRepository:
                 )
             )
             result.update({row.id: row.phone_e164_encrypted for row in rows.all()})
+        return result
+
+    async def call_recovery_signals(
+        self, tenant_id: UUID, opportunities: Iterable[LossOpportunity]
+    ) -> dict[UUID, dict[str, object]]:
+        """Aggregate privacy-safe telephony facts for appointment losses.
+
+        Matching is performed by tenant and the patient's phone hash. Only
+        calls after the cancelled/no-show appointment are considered recovery
+        activity. No transcript, open phone number or medical data is read.
+        """
+        records = [
+            item
+            for item in opportunities
+            if item.entity_type == "appointment" and item.entity_id is not None
+        ]
+        if not records:
+            return {}
+
+        statement = (
+            select(
+                LossOpportunity.id.label("opportunity_id"),
+                Call.started_at,
+                Call.duration_seconds,
+                Call.outcome,
+                CallQualityAnalysis.result.label("analysis_result"),
+                CallQualityAnalysis.loss_map_signals,
+            )
+            .join(Appointment, Appointment.id == LossOpportunity.entity_id)
+            .join(Patient, Patient.id == Appointment.patient_id)
+            .join(
+                Call,
+                (Call.tenant_id == Patient.tenant_id)
+                & (Call.phone_hash == Patient.phone_hash)
+                # A no-show cannot be recovered by a call made before the
+                # missed visit. A cancellation can be followed up immediately.
+                & (Call.started_at >= case(
+                    (LossOpportunity.loss_type == "no_show", Appointment.starts_at),
+                    else_=Appointment.updated_at,
+                )),
+            )
+            .outerjoin(
+                CallQualityAnalysis,
+                (CallQualityAnalysis.tenant_id == Call.tenant_id)
+                & (CallQualityAnalysis.call_id == Call.id),
+            )
+            .where(
+                LossOpportunity.tenant_id == tenant_id,
+                LossOpportunity.id.in_([item.id for item in records]),
+                Patient.phone_hash.is_not(None),
+            )
+            .order_by(LossOpportunity.id, Call.started_at)
+        )
+        rows = (await self.session.execute(statement)).all()
+        result: dict[UUID, dict[str, object]] = {}
+        for row in rows:
+            summary = result.setdefault(
+                row.opportunity_id,
+                {
+                    "attempts": 0,
+                    "connected": False,
+                    "last_call_at": None,
+                    "last_outcome": None,
+                    "analysis_result": None,
+                    "signals": None,
+                },
+            )
+            summary["attempts"] = int(summary["attempts"]) + 1
+            summary["last_call_at"] = row.started_at
+            summary["last_outcome"] = row.outcome
+            if row.analysis_result is not None:
+                summary["analysis_result"] = row.analysis_result
+            signals = None
+            if isinstance(row.loss_map_signals, dict):
+                from pydantic import ValidationError
+                from app.modules.ai.call_quality.intelligence import LossMapSignals
+                try:
+                    signals = LossMapSignals.model_validate(row.loss_map_signals).model_dump()
+                except ValidationError:
+                    pass
+            if signals:
+                summary["signals"] = signals
+            if signals and signals.get("contact_outcome") == "connected":
+                summary["connected"] = True
         return result
 
     async def summary(

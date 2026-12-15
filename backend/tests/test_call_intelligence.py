@@ -29,10 +29,11 @@ def rule_payload() -> dict:
     }
 
 
-def report_payload(*, score: int = 91, confidence: float = 0.9) -> dict:
+def report_payload(*, score: int | None = 91, confidence: float = 0.9) -> dict:
     return {
         "result": "success",
         "score": score,
+        "score_reason": "Потребность выявлена, время предложено.",
         "summary": "Оператор выявил потребность и предложил запись.",
         "operator_speaker": "A",
         "customer_speaker": "B",
@@ -183,11 +184,31 @@ async def test_groq_call_client_uses_whisper_and_structured_private_report() -> 
     assert len(requests) == 2
 
 
-def test_pipeline_defaults_to_groq_for_call_intelligence() -> None:
+def test_pipeline_uses_openai_when_diarization_is_selected() -> None:
+    """Groq Whisper не разделяет голоса: он возвращает сплошной текст, все
+    говорящие помечаются UNKNOWN, и роли определить нечем. Разбор без
+    ролей не может поставить оценку. Поэтому для достоверной оценки клиника
+    должна явно выбрать OpenAI-транскрипцию с diarization."""
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        openai_api_key="openai-test-key",
+        call_ai_provider="openai",
+        call_transcription_model="gpt-4o-transcribe-diarize",
+    )
+    pipeline = CallQualityPipeline(SimpleNamespace(), settings)
+    assert isinstance(pipeline.transcription_client, OpenAICallIntelligenceClient)
+    assert isinstance(pipeline.analysis_client, OpenAICallIntelligenceClient)
+    assert settings.call_transcription_model == "gpt-4o-transcribe-diarize"
+
+
+def test_groq_remains_selectable_by_configuration() -> None:
+    """Код Groq живой и покрыт тестами — переключение остаётся рабочим."""
     settings = Settings(
         _env_file=None,
         app_env="test",
         groq_api_key="groq-test-key",
+        call_ai_provider="groq",
     )
     pipeline = CallQualityPipeline(SimpleNamespace(), settings)
     assert isinstance(pipeline.transcription_client, GroqCallIntelligenceClient)
@@ -281,6 +302,114 @@ def test_pipeline_requires_review_when_diarization_is_unknown() -> None:
     )
     assert analysis.status == "needs_review"
     assert analysis.needs_review is True
+    # Главное здесь: оценки нет. Раньше в этом месте оказывалось число,
+    # посчитанное по критериям, но приписанное неизвестно кому, и оно
+    # уходило в средние по сотрудникам наравне с достоверными.
+    assert analysis.score is None
+    assert analysis.roles_resolved is False
+    assert "администратор" in analysis.score_reason
+
+
+def test_a_refused_score_is_never_replaced_by_zero() -> None:
+    """Ноль читается как заслуженная двойка. Отсутствие оценки должно
+    оставаться отсутствием на всём пути до базы."""
+    settings = Settings(_env_file=None, app_env="test")
+    pipeline = CallQualityPipeline(
+        SimpleNamespace(), settings, loader=SimpleNamespace(), client=SimpleNamespace()
+    )
+    analysis = SimpleNamespace()
+    rules = SimpleNamespace(criteria=[{"name": "Приветствие", "weight": 100}])
+    payload = report_payload()
+    payload["criteria_scores"] = [
+        {"name": "Приветствие", "score": 90, "explanation": "норм"}
+    ]
+    report = CallReport.model_validate(payload)
+
+    pipeline._validate_and_apply(
+        analysis, report, rules, diarized_transcript(unknown=True)
+    )
+
+    assert analysis.score is not 0  # noqa: F632 — именно тождество, не равенство
+    assert analysis.score is None
+
+
+def test_the_engine_version_is_recorded_with_every_analysis() -> None:
+    """Разборы до v2 ставили оценку всегда. Складывать их в одну выборку
+    с новыми нельзя, поэтому версия пишется рядом с каждым."""
+    settings = Settings(_env_file=None, app_env="test")
+    pipeline = CallQualityPipeline(
+        SimpleNamespace(), settings, loader=SimpleNamespace(), client=SimpleNamespace()
+    )
+    analysis = SimpleNamespace()
+    rules = SimpleNamespace(criteria=[
+        {"name": "Приветствие", "weight": 25},
+        {"name": "Запись", "weight": 75},
+    ])
+
+    pipeline._validate_and_apply(
+        analysis, CallReport.model_validate(report_payload()), rules,
+        diarized_transcript(),
+    )
+
+    assert analysis.engine_version == "v2"
+
+
+def test_a_model_may_return_a_null_score_without_breaking_validation() -> None:
+    """Схема обязана разрешать null, иначе модель вынуждена назвать число
+    даже там, где оценивать нечего — и назовёт."""
+    report = CallReport.model_validate(report_payload(score=None))
+
+    assert report.score is None
+
+
+def test_the_schema_allows_the_model_to_refuse_a_score() -> None:
+    from app.modules.ai.call_quality.intelligence import report_schema_for
+
+    schema = report_schema_for(rule_payload())
+
+    assert schema["properties"]["score"]["type"] == ["integer", "null"]
+    assert "score_reason" in schema["required"]
+
+
+def test_loss_map_signal_contract_defaults_to_safe_manual_state() -> None:
+    from app.modules.ai.call_quality.intelligence import REPORT_SCHEMA
+
+    payload = report_payload()
+    payload.pop("loss_map_signals", None)
+
+    report = CallReport.model_validate(payload)
+
+    assert report.loss_map_signals.eligible is False
+    assert report.loss_map_signals.contact_outcome == "unknown"
+    assert "loss_map_signals" in REPORT_SCHEMA["required"]
+
+
+def test_loss_map_signals_reject_text_and_unconfirmed_booking() -> None:
+    from pydantic import ValidationError
+    from app.modules.ai.call_quality.intelligence import LossMapSignals
+
+    signals = LossMapSignals.model_validate({
+        "eligible": True, "reason": "clear", "confidence": 0.8,
+        "appointment_status": "accepted", "appointment_offered": True,
+        "specific_time_accepted": False,
+    })
+    assert signals.appointment_status == "unknown"
+    with pytest.raises(ValidationError):
+        LossMapSignals.model_validate({"reason": "Patient has a diagnosis"})
+    with pytest.raises(ValidationError):
+        LossMapSignals.model_validate({"evidence": [{"signal": "intent", "timestamp_from": 2,
+            "timestamp_to": 3, "description": "Quoted patient speech"}]})
+
+
+def test_loss_map_signals_fail_closed_below_confidence_threshold() -> None:
+    from app.modules.ai.call_quality.intelligence import LossMapSignals
+
+    signals = LossMapSignals.model_validate({
+        "eligible": True, "reason": "clear", "confidence": 0.54,
+        "next_action": "call_back",
+    })
+    assert signals.eligible is False
+    assert signals.next_action == "manual_review"
 
 
 def test_pipeline_requires_review_when_speaker_roles_conflict() -> None:
@@ -326,7 +455,7 @@ async def test_lab_run_returns_transcript_without_persisting_it() -> None:
         loss_reasons=[],
     )
     pipeline = CallQualityPipeline(Session(), Settings(_env_file=None, app_env="test"), client=Client())
-    transcript, report, score, needs_review = await pipeline.run_lab_audio(
+    transcript, report, verdict = await pipeline.run_lab_audio(
         uuid4(),
         b"audio",
         filename="test.mp3",
@@ -335,8 +464,9 @@ async def test_lab_run_returns_transcript_without_persisting_it() -> None:
     )
     assert transcript.segments[0].text == "Клиника, здравствуйте"
     assert report.operator_speaker == "A"
-    assert score == 95
-    assert needs_review is False
+    assert verdict.score == 95
+    assert verdict.roles_resolved is True
+    assert verdict.needs_review is False
     assert "transcript" not in CallQualityAnalysis.__table__.columns
 
 
@@ -365,3 +495,54 @@ def test_lab_returns_actionable_error_when_openai_is_not_configured() -> None:
     )
     assert error.status_code == 503
     assert "OpenAI" in error.message
+
+
+# --- три блока, которые видит владелец -----------------------------------
+
+
+def test_lab_stages_name_the_step_that_did_not_work() -> None:
+    """Владелец должен видеть, какой шаг не вышел, не открывая логи."""
+    from app.modules.ai.call_quality.merge import utterances_from_segments, SpeakerSegment
+    from app.modules.ai.call_quality.pipeline import NO_ROLES_REASON, Verdict
+    from app.modules.ai.call_quality.router import _lab_stages
+
+    transcript = diarized_transcript(unknown=True)
+    utterances = utterances_from_segments(
+        [SpeakerSegment(i.speaker, i.start, i.end) for i in transcript.segments],
+        [i.text for i in transcript.segments],
+    )
+    stages = _lab_stages(
+        transcript,
+        utterances,
+        Verdict(score=None, needs_review=True, roles_resolved=False,
+                score_reason=NO_ROLES_REASON),
+    )
+
+    by_name = {item.name: item for item in stages}
+    assert by_name["Расшифровка"].ok is True
+    assert by_name["Разделение голосов"].ok is False
+    assert "расшифровка выше" in by_name["Разделение голосов"].detail
+    assert by_name["Оценка администратора"].ok is False
+    # Расшифровка остаётся полезной сама по себе — конвейер не считается
+    # провалившимся целиком из-за одного звена.
+    assert by_name["Сборка реплик"].ok is True
+
+
+def test_lab_stages_are_all_green_when_everything_worked() -> None:
+    from app.modules.ai.call_quality.merge import utterances_from_segments, SpeakerSegment
+    from app.modules.ai.call_quality.pipeline import Verdict
+    from app.modules.ai.call_quality.router import _lab_stages
+
+    transcript = diarized_transcript()
+    utterances = utterances_from_segments(
+        [SpeakerSegment(i.speaker, i.start, i.end) for i in transcript.segments],
+        [i.text for i in transcript.segments],
+    )
+    stages = _lab_stages(
+        transcript,
+        utterances,
+        Verdict(score=95, needs_review=False, roles_resolved=True, score_reason="ок"),
+    )
+
+    assert all(item.ok for item in stages)
+    assert "говорящих: 2" in stages[1].detail

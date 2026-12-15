@@ -1,4 +1,5 @@
 """Idempotent automatic call-intelligence pipeline."""
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
@@ -24,6 +25,34 @@ from app.modules.sales.models import Call
 
 FINAL_STATUSES = {"ready", "needs_review", "skipped_short", "failed"}
 RUNNABLE_STATUSES = {"pending", "queued", "retrying"}
+
+# Версия конвейера. Пишется рядом с каждым разбором, потому что разборы
+# разных версий нельзя складывать в одну выборку: до v2 оценка ставилась
+# всегда, даже когда роли говорящих были неизвестны.
+ENGINE_VERSION = "v2"
+
+NO_ROLES_REASON = (
+    "Оценка не поставлена: не удалось определить, кто из говорящих "
+    "администратор. Оценивают работу администратора, а не разговор "
+    "вообще, поэтому оценка здесь была бы необоснованной."
+)
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """Что сервер решил про отчёт модели.
+
+    Оценка считается на сервере, а не берётся у модели: модель называет
+    баллы по критериям, вес критериев задаёт клиника. `score = None`
+    означает отказ оценивать, и это значение обязано доезжать до базы и
+    до экрана как есть — подстановка нуля или среднего превращает
+    «неизвестно» в «плохо».
+    """
+
+    score: int | None
+    needs_review: bool
+    roles_resolved: bool
+    score_reason: str
 
 
 class CallQualityPipeline:
@@ -285,7 +314,7 @@ class CallQualityPipeline:
         filename: str,
         content_type: str,
         rules: CallQualityRuleSet,
-    ) -> tuple[DiarizedTranscript, CallReport, int, bool]:
+    ) -> tuple[DiarizedTranscript, CallReport, Verdict]:
         """Analyze an owner-uploaded recording without creating any call rows.
 
         The caller receives the transcript directly in the HTTP response.  No
@@ -297,8 +326,7 @@ class CallQualityPipeline:
             audio, filename=filename, content_type=content_type
         )
         report = await self.analysis_client.analyze(transcript, self._rules_payload(rules))
-        score, needs_review = self._validate_report(report, rules, transcript)
-        return transcript, report, score, needs_review
+        return transcript, report, self._validate_report(report, rules, transcript)
 
     @staticmethod
     def _rules_payload(rules: CallQualityRuleSet) -> dict:
@@ -318,17 +346,20 @@ class CallQualityPipeline:
         rules: CallQualityRuleSet,
         transcript: DiarizedTranscript,
     ) -> None:
-        weighted, needs_review = self._validate_report(report, rules, transcript)
+        verdict = self._validate_report(report, rules, transcript)
         configured = {item["name"].casefold(): item for item in rules.criteria}
         analysis.result = report.result
-        analysis.score = weighted
+        analysis.score = verdict.score
+        analysis.score_reason = verdict.score_reason
+        analysis.roles_resolved = verdict.roles_resolved
+        analysis.engine_version = ENGINE_VERSION
         analysis.summary = report.summary
         analysis.operator_speaker = report.operator_speaker
         analysis.customer_speaker = report.customer_speaker
         analysis.languages = report.languages
         analysis.mixed_language = report.mixed_language
         analysis.confidence = Decimal(str(report.confidence))
-        analysis.needs_review = needs_review
+        analysis.needs_review = verdict.needs_review
         analysis.criteria_scores = [
             {**item.model_dump(), "weight": configured[item.name.casefold()]["weight"]}
             for item in report.criteria_scores
@@ -338,6 +369,26 @@ class CallQualityPipeline:
         analysis.recommendations = report.recommendations
         analysis.flags = report.flags
         analysis.evidence = [item.model_dump() for item in report.evidence]
+        signals = report.loss_map_signals.model_copy(deep=True)
+        if not verdict.roles_resolved:
+            signals.eligible = False
+            signals.reason = "roles_unknown"
+        elif report.confidence < 0.55 or signals.confidence < 0.55:
+            signals.eligible = False
+            signals.reason = "low_confidence"
+        elif report.needs_review or report.result == "unclear":
+            signals.eligible = False
+            signals.reason = "ambiguous"
+        if not signals.eligible:
+            signals.next_action = "manual_review"
+        for item in signals.evidence:
+            if item.timestamp_to < item.timestamp_from or item.timestamp_to > transcript.duration + 1:
+                signals.eligible = False
+                signals.next_action = "manual_review"
+                signals.reason = "insufficient_evidence"
+                signals.evidence = []
+                break
+        analysis.loss_map_signals = signals.model_dump()
         analysis.model_version = f"{self.settings.call_transcription_model}+{self.settings.call_analysis_model}"
         analysis.status = "needs_review" if analysis.needs_review else "ready"
         analysis.completed_at = datetime.now(UTC)
@@ -349,8 +400,8 @@ class CallQualityPipeline:
         report: CallReport,
         rules: CallQualityRuleSet,
         transcript: DiarizedTranscript,
-    ) -> tuple[int, bool]:
-        """Validate model output and return server-derived score/review state."""
+    ) -> Verdict:
+        """Validate model output and derive the score server-side."""
         configured = {item["name"].casefold(): item for item in rules.criteria}
         returned = {item.name.casefold(): item for item in report.criteria_scores}
         if configured.keys() != returned.keys():
@@ -372,14 +423,34 @@ class CallQualityPipeline:
         ))
         speakers = {item.speaker for item in transcript.segments}
         assigned_speakers = {report.operator_speaker, report.customer_speaker}
-        uncertain = (
+        # Роли считаются определёнными, только когда всё сошлось: голоса
+        # действительно разделены, ролей две разных, и обе указывают на
+        # говорящих, которые есть в записи. Любое «почти» здесь — это
+        # «нет»: разбор пойдёт в отчётность по сотрудникам, и ошибка в
+        # том, кому приписан разговор, дороже отсутствующей оценки.
+        roles_resolved = not (
             "UNKNOWN" in speakers
             or len(speakers) < 2
             or report.operator_speaker == report.customer_speaker
             or "UNKNOWN" in assigned_speakers
             or not assigned_speakers.issubset(speakers)
         )
-        return weighted, report.needs_review or report.confidence < 0.65 or uncertain
+        needs_review = (
+            report.needs_review or report.confidence < 0.65 or not roles_resolved
+        )
+        if not roles_resolved:
+            return Verdict(
+                score=None,
+                needs_review=True,
+                roles_resolved=False,
+                score_reason=NO_ROLES_REASON,
+            )
+        return Verdict(
+            score=weighted,
+            needs_review=needs_review,
+            roles_resolved=True,
+            score_reason=report.score_reason,
+        )
 
     async def _fail(
         self,

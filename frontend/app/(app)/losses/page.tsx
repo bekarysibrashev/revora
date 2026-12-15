@@ -22,6 +22,7 @@ import {
 
 export default function LossesPage() {
   const { filters } = useFilters();
+  const [showAll, setShowAll] = useState(false);
   const query = queryString(filters);
   const client = useQueryClient();
   const employees = useQuery({
@@ -57,6 +58,17 @@ export default function LossesPage() {
       }),
     onSuccess: () => client.invalidateQueries({ queryKey: ["loss-map", query] }),
   });
+  const activeQueue = (data.data?.items || []).filter(
+    (item) =>
+      ["open", "in_progress"].includes(item.status) &&
+      item.priority_level !== "excluded",
+  );
+  const visibleItems = showAll
+    ? activeQueue
+    : activeQueue.slice(0, 20);
+  const withCallReports = activeQueue.filter(
+    (item) => item.call_intelligence?.signals,
+  ).length;
 
   return (
     <>
@@ -101,6 +113,28 @@ export default function LossesPage() {
 
             <LossFunnel summary={data.data.summary} />
 
+            <section className="panel loss-agent">
+              <div className="loss-agent-robot" aria-hidden="true">
+                <i /><i />
+                <span />
+              </div>
+              <div className="loss-agent-copy">
+                <small>ИИ-АГЕНТ ВОЗВРАТА · РАБОТАЕТ</small>
+                <h2>Собрал очередь из {activeQueue.length} пациентов</h2>
+                <p>
+                  Показываю первые 20 по приоритету. Отчёты телефонии найдены
+                  для {withCallReports} случаев; запись, визит и оплату сверяю с 1С.
+                </p>
+              </div>
+              <div className="loss-agent-result">
+                <span>Высокий приоритет</span>
+                <strong>
+                  {activeQueue.filter((item) => ["critical", "high"].includes(item.priority_level)).length}
+                </strong>
+                <small>к возврату сейчас</small>
+              </div>
+            </section>
+
             <section className="panel loss-toolbar">
               <div>
                 <strong>Детерминированный поиск потерь</strong>
@@ -130,7 +164,7 @@ export default function LossesPage() {
             )}
 
             <div className="loss-list">
-              {data.data.items.map((item) => (
+              {visibleItems.map((item) => (
                 <LossCard
                   key={item.id}
                   item={item}
@@ -141,7 +175,7 @@ export default function LossesPage() {
                   }
                 />
               ))}
-              {!data.data.items.length && (
+              {!activeQueue.length && (
                 <section className="panel quality-empty">
                   <span>₸</span>
                   <div>
@@ -154,6 +188,20 @@ export default function LossesPage() {
                 </section>
               )}
             </div>
+            {!!activeQueue.length && (
+              <div className="loss-more">
+                <button className="quiet" onClick={() => setShowAll((value) => !value)}>
+                  {showAll
+                    ? "Показать только приоритетную очередь"
+                    : `Показать всю активную очередь (${activeQueue.length})`}
+                </button>
+                {!showAll && data.data.items.length > visibleItems.length && (
+                  <span>
+                    Остальные случаи скрыты, чтобы команда работала по очереди, а не по бесконечному списку.
+                  </span>
+                )}
+              </div>
+            )}
           </>
         )}
       </DataState>
@@ -201,12 +249,13 @@ function LossCard({
   const [amount, setAmount] = useState(item.recovered_amount || "");
   const [assignedUserId, setAssignedUserId] = useState(item.assigned_user_id || "");
   const confidence = Math.round(Number(item.confidence) * 100);
+  const signals = item.call_intelligence?.signals;
   return (
     <article className={`loss-card ${item.severity}`}>
       <div className="loss-card-main">
         <div className="loss-card-head">
           <span className={`health-badge ${item.severity}`}>
-            {item.severity === "critical" ? "Высокий приоритет" : "Проверить"}
+            Приоритет {item.priority_score}/100
           </span>
           <span className={`loss-status ${item.status}`}>
             {statusLabel(item.status)}
@@ -236,15 +285,44 @@ function LossCard({
             </span>
           )}
         </div>
+        {!!item.priority_reasons.length && (
+          <div className="loss-priority-reasons">
+            {item.priority_reasons.map((reason) => <span key={reason}>{reason}</span>)}
+          </div>
+        )}
+        {item.call_intelligence && (
+          <div className="loss-call-report">
+            <div>
+              <small>Телефония</small>
+              <strong>
+                {item.call_intelligence.attempts} попыток · {item.call_intelligence.connected ? "разговор состоялся" : "нет разговора"}
+              </strong>
+            </div>
+            <div>
+              <small>Результат ИИ-аналитика</small>
+              <strong>{callResultLabel(signals)}</strong>
+            </div>
+          </div>
+        )}
         <div className="loss-action">
           <small>Следующее действие</small>
           <strong>{item.recommended_action}</strong>
         </div>
       </div>
       <div className="loss-card-money">
-        <small>Оценка возможности</small>
-        <strong>{Number(item.estimated_amount) > 0 ? money(item.estimated_amount) : 'Сумма неизвестна'}</strong>
-        <span>Уверенность {confidence}%</span>
+        <small>{amountLevelLabel(item.amount_level)}</small>
+        {item.amount_level === "unknown" ? (
+          <strong>Приоритет {item.priority_score}/100</strong>
+        ) : item.amount_level === "forecast" && item.amount_range_low && item.amount_range_high ? (
+          <strong className="loss-money-range">
+            {money(item.amount_range_low)}–{money(item.amount_range_high)}
+          </strong>
+        ) : (
+          <strong>{money(item.estimated_amount)}</strong>
+        )}
+        <span>
+          {item.amount_level === "confirmed" ? "По истории оплаты пациента" : item.amount_level === "forecast" ? `Прогноз · уверенность ${confidence}%` : "Сумма пока неизвестна"}
+        </span>
         {item.status === "recovered" ? (
           <b className="good">Возвращено {money(item.recovered_amount)}</b>
         ) : item.status === "booked" ? (
@@ -339,4 +417,25 @@ function reasonLabel(value: unknown) {
 
 function sourceLabel(value: string) {
   return { kcell: "Kcell", whatsapp: "WhatsApp", meta: "Meta Ads" }[value] || value;
+}
+
+function amountLevelLabel(level: LossOpportunity["amount_level"]) {
+  return {
+    confirmed: "Подтверждённая сумма",
+    forecast: "Прогнозный диапазон",
+    unknown: "Сумма неизвестна",
+  }[level];
+}
+
+function callResultLabel(signals: Record<string, unknown> | null | undefined) {
+  if (!signals) return "Нет структурированного отчёта";
+  if (signals.do_not_contact === true) return "Не связываться";
+  if (signals.eligible === false) return "Нужна ручная проверка";
+  return {
+    accepted: "Согласовал запись — проверить в 1С",
+    offered: "Запись предложена",
+    declined: "Отказался от записи",
+    not_offered: "Запись не предложена",
+    unknown: "Нужна ручная проверка",
+  }[String(signals.appointment_status)] || "Отчёт получен";
 }
