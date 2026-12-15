@@ -6,12 +6,15 @@ from uuid import uuid4
 import pytest
 
 from app.core.errors import AppError
+from app.core.config import Settings
+from app.core.data_protection import encrypt_sensitive_text
 from app.modules.auth.models import User, UserRole
 from app.modules.losses.repository import (
     LossCandidate,
     LossRepository,
     LossTotals,
     expected_contact_value,
+    latest_event_per_episode,
 )
 from app.modules.losses.service import LossService
 
@@ -80,6 +83,7 @@ class FakeLossRepository:
             recovered_total=Decimal("0"),
             open_count=1,
             in_progress_count=0,
+            booked_count=0,
             recovered_count=0,
             critical_count=1,
             total_count=1832,
@@ -89,6 +93,12 @@ class FakeLossRepository:
 
     async def get(self, tenant_id, opportunity_id):
         return self.item if opportunity_id == self.item.id else None
+
+    async def contact_phone_ciphertexts(self, tenant_id, opportunities):
+        return {}
+
+    async def call_recovery_signals(self, tenant_id, opportunities):
+        return {}
 
 
 class FakeTelegramRepository:
@@ -173,6 +183,39 @@ def test_contact_value_uses_conservative_rates_for_sparse_history() -> None:
     assert rates == {"booking_rate": 0.35, "show_rate": 0.75, "collection_rate": 0.85}
 
 
+def test_latest_event_per_episode_keeps_one_newest_event() -> None:
+    patient = uuid4()
+    older = SimpleNamespace(
+        patient_id=patient, id=uuid4(), starts_at=datetime(2026, 7, 1, tzinfo=UTC)
+    )
+    newer = SimpleNamespace(
+        patient_id=patient, id=uuid4(), starts_at=datetime(2026, 7, 5, tzinfo=UTC)
+    )
+    another = SimpleNamespace(
+        patient_id=None, id=uuid4(), starts_at=datetime(2026, 7, 3, tzinfo=UTC)
+    )
+
+    result = latest_event_per_episode(
+        [older, newer, another],
+        episode_key=lambda row: row.patient_id or row.id,
+        occurred_at=lambda row: row.starts_at,
+    )
+
+    assert {row.id for row in result} == {newer.id, another.id}
+
+
+def test_priority_excludes_an_explicit_do_not_contact_request() -> None:
+    score, level, reasons = LossService._priority(
+        opportunity(),
+        "+77000000000",
+        {"attempts": 1, "signals": {"do_not_contact": True}},
+    )
+
+    assert score == 0
+    assert level == "excluded"
+    assert reasons == ["Пациент попросил больше не связываться"]
+
+
 @pytest.mark.asyncio
 async def test_loss_refresh_returns_financial_summary() -> None:
     response = await LossService(FakeLossRepository()).refresh(
@@ -182,8 +225,74 @@ async def test_loss_refresh_returns_financial_summary() -> None:
     assert response.detected == 1
     assert response.summary.estimated_total == Decimal("100000")
     assert response.summary.critical_count == 1
+    assert response.summary.booked_count == 0
     assert response.total == 1832
     assert response.summary.stage_counts == {"visit": 1832}
+    assert response.items[0].priority_score == 70
+    assert response.items[0].amount_level == "forecast"
+
+
+@pytest.mark.asyncio
+async def test_loss_map_decrypts_phone_only_for_the_response() -> None:
+    repository = FakeLossRepository()
+    settings = Settings(_env_file=None, patient_data_key="patient-test-key-at-least-24-chars")
+    encrypted = encrypt_sensitive_text(
+        "+77000000000", settings.patient_data_key.get_secret_value(), setting_name="PATIENT_DATA_KEY"
+    )
+
+    async def ciphertexts(tenant_id, opportunities):
+        return {repository.item.id: encrypted}
+
+    repository.contact_phone_ciphertexts = ciphertexts
+    response = await LossService(repository, settings=settings).map(
+        make_user(), date(2026, 7, 1), date(2026, 7, 31), None
+    )
+
+    assert response.items[0].contact_phone == "+77000000000"
+    assert "contact_phone" not in repository.item.evidence
+    assert response.items[0].priority_score == 80
+
+
+@pytest.mark.asyncio
+async def test_call_signals_prioritize_agreed_booking_and_can_exclude_contact() -> None:
+    repository = FakeLossRepository()
+
+    async def agreed(tenant_id, opportunities):
+        return {
+            repository.item.id: {
+                "attempts": 1,
+                "connected": True,
+                "last_call_at": datetime(2026, 7, 27, tzinfo=UTC),
+                "last_outcome": "answered",
+                "analysis_result": "success",
+                "signals": {
+                    "eligible": True,
+                    "appointment_status": "accepted",
+                    "customer_intent": "high",
+                    "next_action": "confirm_booking_in_1c",
+                    "do_not_contact": False,
+                },
+            }
+        }
+
+    repository.call_recovery_signals = agreed
+    response = await LossService(repository).map(
+        make_user(), date(2026, 7, 1), date(2026, 7, 31), None
+    )
+    assert response.items[0].priority_score == 83
+    assert response.items[0].recommended_action.startswith("Проверить")
+
+    async def forbidden(tenant_id, opportunities):
+        payload = await agreed(tenant_id, opportunities)
+        payload[repository.item.id]["signals"]["do_not_contact"] = True
+        return payload
+
+    repository.call_recovery_signals = forbidden
+    response = await LossService(repository).map(
+        make_user(), date(2026, 7, 1), date(2026, 7, 31), None
+    )
+    assert response.items[0].priority_level == "excluded"
+    assert response.items[0].priority_score == 0
 
 
 @pytest.mark.asyncio
@@ -199,7 +308,7 @@ async def test_recovered_loss_requires_amount() -> None:
             LossUpdateRequest(status="recovered"),
         )
 
-    assert error.value.code == "RECOVERED_AMOUNT_REQUIRED"
+    assert error.value.code == "LOSS_1C_CONFIRMATION_REQUIRED"
 
 
 @pytest.mark.asyncio

@@ -6,7 +6,16 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 
-LossStatus = Literal["open", "in_progress", "recovered", "dismissed"]
+LossStatus = Literal["open", "in_progress", "booked", "recovered", "dismissed"]
+
+
+class CallRecoverySummary(BaseModel):
+    attempts: int = 0
+    connected: bool = False
+    last_call_at: datetime | None = None
+    last_outcome: str | None = None
+    analysis_result: str | None = None
+    signals: dict[str, object] | None = None
 
 
 class LossOpportunityResponse(BaseModel):
@@ -26,6 +35,14 @@ class LossOpportunityResponse(BaseModel):
     currency: str
     confidence: Decimal
     evidence: dict[str, object]
+    contact_phone: str | None = None
+    call_intelligence: CallRecoverySummary | None = None
+    priority_score: int = Field(ge=0, le=100)
+    priority_level: Literal["critical", "high", "medium", "low", "excluded"]
+    priority_reasons: list[str] = Field(default_factory=list)
+    amount_level: Literal["confirmed", "forecast", "unknown"]
+    amount_range_low: Decimal | None = None
+    amount_range_high: Decimal | None = None
     detected_at: datetime
     last_detected_at: datetime
 
@@ -35,6 +52,7 @@ class LossMapSummary(BaseModel):
     recovered_total: Decimal
     open_count: int
     in_progress_count: int
+    booked_count: int
     recovered_count: int
     critical_count: int
     stage_counts: dict[str, int] = Field(default_factory=dict)

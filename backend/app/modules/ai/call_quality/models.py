@@ -35,7 +35,18 @@ class CallQualityAnalysis(UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin
     rule_set_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("call_quality_rule_sets.id", ondelete="RESTRICT"))
     status: Mapped[str] = mapped_column(String(30), default="pending", index=True)
     result: Mapped[str | None] = mapped_column(String(30), index=True)
+    # NULL означает «оценка не поставлена, и есть причина» — не ноль и не
+    # «ещё считается». Причина лежит в score_reason, а признак того, что
+    # разбор вообще имел право на оценку, — в roles_resolved.
     score: Mapped[int | None] = mapped_column(Integer)
+    score_reason: Mapped[str | None] = mapped_column(Text)
+    # Отдельная колонка, а не вывод из score: по ней фильтруется
+    # отчётность. Разборы без ролей нельзя складывать в средние по
+    # сотрудникам, и это должно быть видно в запросе, а не угадываться.
+    roles_resolved: Mapped[bool | None] = mapped_column(Boolean, index=True)
+    # Версия конвейера. До v2 оценка ставилась всегда, даже когда роли
+    # были неизвестны, поэтому старые и новые разборы несравнимы.
+    engine_version: Mapped[str | None] = mapped_column(String(20), index=True)
     summary: Mapped[str | None] = mapped_column(Text)
     criteria_scores: Mapped[list[dict] | None] = mapped_column(JSONB)
     loss_reasons: Mapped[list[str] | None] = mapped_column(JSONB)
@@ -43,6 +54,9 @@ class CallQualityAnalysis(UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin
     strengths: Mapped[list[str] | None] = mapped_column(JSONB)
     flags: Mapped[dict | None] = mapped_column(JSONB)
     evidence: Mapped[list[dict] | None] = mapped_column(JSONB)
+    # Privacy-safe structured facts consumed by the Loss Map. Transcripts and
+    # medical details are never persisted here.
+    loss_map_signals: Mapped[dict | None] = mapped_column(JSONB)
     languages: Mapped[list[str] | None] = mapped_column(JSONB)
     mixed_language: Mapped[bool | None] = mapped_column(Boolean)
     operator_speaker: Mapped[str | None] = mapped_column(String(30))

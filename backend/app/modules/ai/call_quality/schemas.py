@@ -108,7 +108,12 @@ class CallAnalysisResponse(BaseModel):
     call_id: UUID
     status: str
     result: str | None
+    # None — «оценка не поставлена», причина в score_reason. Клиент обязан
+    # показать это словами: ноль на этом месте читается как двойка.
     score: int | None
+    score_reason: str | None = None
+    roles_resolved: bool | None = None
+    engine_version: str | None = None
     summary: str | None
     criteria_scores: list[dict]
     strengths: list[str]
@@ -116,6 +121,7 @@ class CallAnalysisResponse(BaseModel):
     recommendations: list[str]
     flags: dict[str, bool]
     evidence: list[EvidenceResponse]
+    loss_map_signals: dict[str, object] | None = None
     languages: list[str]
     mixed_language: bool | None
     confidence: float | None
@@ -142,6 +148,29 @@ class CallLabSegment(BaseModel):
     text: str
 
 
+class CallLabSpeakerStat(BaseModel):
+    """Сколько говорил каждый — подсказка, а не доказательство ролей."""
+
+    seconds: float
+    words: float
+    utterances: float
+    share: float
+
+
+class CallLabStage(BaseModel):
+    """Один шаг конвейера: что вышло, а что нет и почему.
+
+    Нужен, чтобы владелец видел, какой именно шаг не отработал, не
+    открывая логи. Конвейер не падает целиком из-за одного звена —
+    частичный результат полезен, поэтому он возвращается вместе с
+    причиной, по которой остальное не вышло.
+    """
+
+    name: str
+    ok: bool
+    detail: str = ""
+
+
 class CallLabResponse(BaseModel):
     """Ephemeral result of a manually uploaded recording."""
 
@@ -155,11 +184,27 @@ class CallLabResponse(BaseModel):
     mixed_language: bool
     summary: str
     transcript: list[CallLabSegment]
+    # Блок 1: сплошной текст. Полезен сам по себе, даже когда разделение
+    # голосов не вышло.
+    raw_transcript: str = ""
+    # Блок 2: реплики одной строкой, с таймкодами и говорящими. Тот же
+    # формат, что и в эталонном прототипе.
+    dialogue: str = ""
+    speaker_stats: dict[str, CallLabSpeakerStat] = {}
+    diarization_available: bool = True
+    # Блок 3: оценка. None означает «не поставлена», причина рядом.
+    score: int | None = None
+    score_reason: str = ""
+    roles_resolved: bool = False
+    stages: list[CallLabStage] = []
 
 
 class OperatorPerformanceItem(BaseModel):
     employee: str
     calls_analyzed: int
+    # Сколько из них получили оценку. Среднее считается только по ним,
+    # поэтому без этого числа «4.8 по 30 звонкам» ничего не значит.
+    scored_calls: int = 0
     average_score: float
     successful_calls: int
     success_rate: float

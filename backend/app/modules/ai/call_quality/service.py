@@ -300,6 +300,8 @@ class CallQualityService:
         item.needs_review = False
         item.result = None
         item.score = None
+        item.score_reason = None
+        item.roles_resolved = None
         item.summary = None
         item.criteria_scores = None
         item.strengths = None
@@ -307,6 +309,7 @@ class CallQualityService:
         item.recommendations = None
         item.flags = None
         item.evidence = None
+        item.loss_map_signals = None
         item.languages = None
         item.mixed_language = None
         item.confidence = None
@@ -320,7 +323,13 @@ class CallQualityService:
             select(
                 func.coalesce(Call.external_user, "Не определён").label("employee"),
                 func.count(CallQualityAnalysis.id).label("calls_analyzed"),
+                # AVG в SQL пропускает NULL сам, поэтому разборы без
+                # оценки среднее не занижают. Но тогда среднее посчитано
+                # не по всем звонкам, и это надо показать: количество
+                # оценённых идёт отдельным числом, иначе «4.8 по 30
+                # звонкам» будет означать что угодно.
                 func.avg(CallQualityAnalysis.score).label("average_score"),
+                func.count(CallQualityAnalysis.score).label("scored_calls"),
                 func.sum(case((CallQualityAnalysis.result == "success", 1), else_=0)).label("successful_calls"),
                 func.sum(case((CallQualityAnalysis.needs_review.is_(True), 1), else_=0)).label("needs_review"),
             )
@@ -341,6 +350,7 @@ class CallQualityService:
             OperatorPerformanceItem(
                 employee=row.employee,
                 calls_analyzed=row.calls_analyzed,
+                scored_calls=int(row.scored_calls or 0),
                 average_score=round(float(row.average_score or 0), 1),
                 successful_calls=int(row.successful_calls or 0),
                 success_rate=round(100 * int(row.successful_calls or 0) / row.calls_analyzed, 1),
@@ -362,6 +372,9 @@ class CallQualityService:
             status=item.status,
             result=item.result,
             score=item.score,
+            score_reason=item.score_reason,
+            roles_resolved=item.roles_resolved,
+            engine_version=item.engine_version,
             summary=item.summary,
             criteria_scores=item.criteria_scores or [],
             strengths=item.strengths or [],
@@ -369,6 +382,7 @@ class CallQualityService:
             recommendations=item.recommendations or [],
             flags=item.flags or {},
             evidence=item.evidence or [],
+            loss_map_signals=item.loss_map_signals,
             languages=item.languages or [],
             mixed_language=item.mixed_language,
             confidence=item.confidence,
