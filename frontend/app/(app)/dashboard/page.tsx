@@ -11,6 +11,7 @@ import { CoverageInfo, DataState, DateFilters, PageHeader, money, queryString, u
 import s from "./overview.module.css";
 
 const DetailReport = dynamic(() => import("./detail-report"));
+const AnalyticsLayers = dynamic(() => import("./analytics-layers"));
 type Source = { data_as_of: string | null; coverage: Record<string, CoverageInfo>; official_metric_codes?: string[] };
 type Overview = {
   finance: { revenue_payment: string; meta: Source };
@@ -47,6 +48,7 @@ export default function DashboardPage() {
         <Figure label="Новые номера" value={d.new_contacts.data_as_of || d.new_contacts.total > 0 ? String(d.new_contacts.total) : "—"} note="Впервые обратились по телефону или в WhatsApp"/>
       </section> : <section className={s.setup}><span className={s.kicker}>Источники данных</span><h2>За этот период пока нет сводки</h2><p>Выберите период с выгрузкой или отправьте отчёт из 1С. После загрузки здесь появятся оплаты и завершённые приёмы.</p>{user?.role === "owner" && <Link href="/admin">Перейти к настройкам 1С →</Link>}</section>)}
     </DataState>
+    {(user?.role === "owner" || user?.role === "manager") && <AnalyticsLayers query={query}/>}
     <section className={s.queue}>
       <header><div><span className={s.kicker}>Работа с пациентами</span><h2>Кому нужно уделить внимание</h2></div><Link href="/losses">Карта потерь →</Link></header>
       {user?.role === "administrator" && !filters.branch_id ? <p>Выберите филиал, чтобы увидеть его обращения.</p> :

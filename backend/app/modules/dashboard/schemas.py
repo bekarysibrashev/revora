@@ -25,6 +25,56 @@ class DashboardCeoResponse(BaseModel):
     data_as_of: datetime | None
 
 
+class DashboardDailyPoint(BaseModel):
+    day: date
+    revenue_accrual: Decimal
+    revenue_payment: Decimal
+    expenses: Decimal
+    appointments: int
+    completed: int
+    cancelled: int
+    no_show: int
+    transferred: int
+
+
+class DashboardWeekdayPoint(BaseModel):
+    weekday: str
+    appointments: int
+    completed: int
+    cancelled: int
+    no_show: int
+    completion_rate: Decimal
+    no_show_rate: Decimal
+
+
+class DashboardForecastPoint(BaseModel):
+    day: date
+    forecast: Decimal
+    lower: Decimal
+    upper: Decimal
+
+
+class DashboardForecast(BaseModel):
+    available: bool
+    reason: str | None = None
+    method: str = "linear_trend_7d"
+    training_days: int
+    r_squared: Decimal | None = None
+    points: list[DashboardForecastPoint]
+
+
+class DashboardAnalyticsLayersResponse(BaseModel):
+    daily: list[DashboardDailyPoint]
+    weekdays: list[DashboardWeekdayPoint]
+    forecast: DashboardForecast
+    date_from: date
+    date_to: date
+    branch_id: UUID | None
+    data_as_of: datetime | None
+    available_metrics: list[str]
+    source_note: str
+
+
 class InsightResponse(BaseModel):
     id: UUID
     branch_id: UUID | None
