@@ -8,7 +8,7 @@ import { RevenueReconciliationDiagnostics } from "@/modules/admin/components/rev
 
 type Branch = { id:string; name:string; code:string; address:string|null; is_active:boolean };
 type User = { id:string; email:string; full_name:string; role:string; branch_ids:string[]; is_active:boolean };
-type Connection = { id:string; name:string; provider:string; status:string; settings?:{last_synced_at?:string;last_entity?:string;[key:string]:unknown} };
+type Connection = { id:string; name:string; provider:string; status:string; settings?:{last_synced_at?:string;last_received_at?:string;last_entity?:string;last_operational_at?:string;last_report_at?:string;last_operational_upserted?:number;last_operational_rejected?:number;[key:string]:unknown} };
 type Profile = { id:string; source_entity:string; target_entity:string; version:number; is_active:boolean; rules:Record<string,unknown> };
 type OneCToken = { connection_id:string; token:string };
 type OfficialReport = { id:string;report_type:string;report_label:string;period_from:string;period_to:string;source_filename:string;metrics_count:number;summary:Record<string,string>;imported_at:string;duplicate:boolean };
@@ -102,7 +102,7 @@ function OfficialReports(){
 
 function OneCIntegration(){
   const qc=useQueryClient();
-  const connections=useQuery({queryKey:["connections"],queryFn:()=>api<{items:Connection[]}>('/integrations/connections')});
+  const connections=useQuery({queryKey:["connections"],queryFn:()=>api<{items:Connection[]}>('/integrations/connections'),refetchInterval:30000});
   const oneCConnections=(connections.data?.items||[]).filter(x=>x.provider==="1c_odata_push");
   const [connectionId,setConnectionId]=useState("");
   const [token,setToken]=useState<OneCToken|null>(null);
@@ -117,15 +117,27 @@ function OneCIntegration(){
     onSuccess:x=>{setToken(x);setCopied(false);qc.invalidateQueries({queryKey:["connections"]})}
   });
   const currentConnection=oneCConnections.find(x=>x.id===connectionId);
-  const lastSync=currentConnection?.settings?.last_synced_at;
-  const syncAgeMinutes=lastSync?(Date.now()-new Date(lastSync).getTime())/60000:null;
+  const lastReceived=currentConnection?.settings?.last_received_at||currentConnection?.settings?.last_synced_at;
+  const lastSuccessful=currentConnection?.settings?.last_synced_at;
+  const syncAgeMinutes=lastReceived?(Date.now()-new Date(lastReceived).getTime())/60000:null;
   const syncHealthy=currentConnection?.status==="connected"&&syncAgeMinutes!==null&&syncAgeMinutes<=90;
+  const hasRejected=(currentConnection?.settings?.last_operational_rejected||0)>0;
+  const formatTime=(value:string)=>new Date(value).toLocaleString("ru-RU",{dateStyle:"short",timeStyle:"medium"});
   async function copyToken(){if(!token)return;await navigator.clipboard.writeText(token.token);setCopied(true)}
   return <section className="panel">
     <Step n="1С" title="Подключение 1С" text="Расширение Revora внутри 1С считает контрольные отчёты и отправляет компактные снимки в Revora по HTTPS с использованием ключа коннектора ниже."/>
     {!oneCConnections.length?<button className="primary small" onClick={()=>create.mutate()} disabled={create.isPending}>{create.isPending?<><span className="spinner" aria-hidden="true"/>Создаём…</>:"Создать подключение 1С"}</button>:<>
       {oneCConnections.length>1&&<label>Подключение<select value={connectionId} onChange={e=>{setConnectionId(e.target.value);setToken(null)}}>{oneCConnections.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>}
-      {currentConnection&&<div className={syncHealthy?"success-box":"error-box"}><strong>{syncHealthy?"1С синхронизируется автоматически":"Синхронизация 1С требует проверки"}</strong><br/>{lastSync?`Последний успешно принятый пакет: ${new Date(lastSync).toLocaleString("ru-RU")}`:"Revora ещё не получила операционный пакет 1С."}{syncAgeMinutes!==null&&syncAgeMinutes>90?<><br/>Последние данные старше 90 минут — проверьте регламентное задание в 1С.</>:null}</div>}
+      {currentConnection&&<div className={syncHealthy?"success-box":"error-box"} role="status">
+        <strong>{syncHealthy?"Данные из 1С поступают":"Проверьте синхронизацию 1С"}</strong><br/>
+        {lastReceived?`Последний пакет получен: ${formatTime(lastReceived)}`:"Revora ещё не получила пакет от 1С."}
+        {currentConnection.settings?.last_operational_at&&<><br/>Пациенты и записи: {formatTime(currentConnection.settings.last_operational_at)}.</>}
+        {currentConnection.settings?.last_report_at&&<><br/>Финансовый снимок: {formatTime(currentConnection.settings.last_report_at)}.</>}
+        {lastSuccessful&&<><br/>Последний пакет без отклонений: {formatTime(lastSuccessful)}.</>}
+        {hasRejected&&<><br/>В последнем операционном пакете отклонено записей: {currentConnection.settings?.last_operational_rejected}. Принято: {currentConnection.settings?.last_operational_upserted||0}.</>}
+        {syncAgeMinutes!==null&&syncAgeMinutes>90&&<><br/>Пакеты не поступали более 90 минут. Проверьте регламентное задание и журнал Revora в 1С.</>}
+        <div className="inline-form"><button type="button" className="small" onClick={()=>connections.refetch()} disabled={connections.isFetching}>Обновить статус</button></div>
+      </div>}
       {(create.isError||rotate.isError)&&<div className="error-box">{(create.error||rotate.error)?.message||"Не удалось выполнить запрос"}</div>}
       <div className="inline-form">
         <button className="primary small" onClick={()=>rotate.mutate()} disabled={rotate.isPending}>{rotate.isPending?<><span className="spinner" aria-hidden="true"/>Создаём ключ…</>:token?"Перевыпустить ключ":"Получить ключ коннектора"}</button>

@@ -90,17 +90,29 @@ class IntegrationRepository:
         *,
         entity: str,
         synced_at: datetime,
+        received: int | None = None,
+        upserted: int | None = None,
+        rejected: int = 0,
     ) -> None:
-        connection.settings = {
-            **(connection.settings or {}),
-            "last_synced_at": synced_at.isoformat(),
-            "last_entity": entity,
-        }
-        connection.status = (
-            "syncing"
-            if (connection.settings or {}).get("sync_status") == "running"
-            else "connected"
+        previous = connection.settings or {}
+        operational_rejected = (
+            rejected if entity == "operational_batch"
+            else int(previous.get("last_operational_rejected") or 0)
         )
+        connection.settings = {
+            **previous,
+            "last_received_at": synced_at.isoformat(),
+            "last_synced_at": synced_at.isoformat() if rejected == 0 else previous.get("last_synced_at"),
+            "last_entity": entity,
+            "last_received": received,
+            "last_upserted": upserted,
+            "last_rejected": rejected,
+            "last_operational_at": synced_at.isoformat() if entity == "operational_batch" else previous.get("last_operational_at"),
+            "last_report_at": synced_at.isoformat() if entity == "report_snapshot" else previous.get("last_report_at"),
+            "last_operational_upserted": upserted if entity == "operational_batch" else previous.get("last_operational_upserted"),
+            "last_operational_rejected": operational_rejected,
+        }
+        connection.status = "needs_attention" if operational_rejected else "connected"
         await self.session.flush()
 
     async def single_active_branch_code(self, tenant_id: UUID) -> str | None:

@@ -58,12 +58,14 @@ async def push_one_c_report_snapshot(
     branch_code_map = await service.one_c_connector_branch_code_map(
         parts.tenant_id, connection.id
     )
-    return await reports_service.ingest_connector_snapshot(
+    result = await reports_service.ingest_connector_snapshot(
         tenant_id=parts.tenant_id,
         connection_id=connection.id,
         branch_code_map=branch_code_map,
         payload=payload,
     )
+    await service.mark_one_c_report_received(parts.tenant_id, connection.id, 1)
+    return result
 
 
 @router.post("/1c/report-snapshots/batch", response_model=OneCReportSnapshotBatchResponse)
@@ -81,12 +83,14 @@ async def push_one_c_report_snapshots_batch(
     branch_code_map = await service.one_c_connector_branch_code_map(
         parts.tenant_id, connection.id
     )
-    return await reports_service.ingest_connector_snapshots(
+    result = await reports_service.ingest_connector_snapshots(
         tenant_id=parts.tenant_id,
         connection_id=connection.id,
         branch_code_map=branch_code_map,
         snapshots=payload.snapshots,
     )
+    await service.mark_one_c_report_received(parts.tenant_id, connection.id, result.total)
+    return result
 
 
 @router.post("/1c/operational-records/batch", response_model=OneCOperationalBatchResponse)

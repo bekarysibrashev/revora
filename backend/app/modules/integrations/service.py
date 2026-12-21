@@ -176,6 +176,9 @@ class IntegrationService:
             await self.repository.get_connection(tenant_id, connection_id),
             entity="operational_batch",
             synced_at=datetime.now(UTC),
+            received=len(payload.records),
+            upserted=upserted,
+            rejected=len(errors),
         )
         return OneCOperationalBatchResponse(
             batch_id=payload.batch_id,
@@ -184,6 +187,13 @@ class IntegrationService:
             rejected=len(errors),
             cursor=payload.cursor,
             errors=errors,
+        )
+
+    async def mark_one_c_report_received(self, tenant_id: UUID, connection_id: UUID, count: int) -> None:
+        connection = await self.repository.get_connection(tenant_id, connection_id)
+        await self.repository.mark_connection_synced(
+            connection, entity="report_snapshot", synced_at=datetime.now(UTC),
+            received=count, upserted=count,
         )
 
     async def create_mapping_profile(
