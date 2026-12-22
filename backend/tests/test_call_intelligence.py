@@ -412,6 +412,36 @@ def test_loss_map_signals_fail_closed_below_confidence_threshold() -> None:
     assert signals.next_action == "manual_review"
 
 
+def test_recovery_action_fields_require_evidence_and_use_fixed_codes() -> None:
+    from pydantic import ValidationError
+    from app.modules.ai.call_quality.intelligence import LossMapSignals, REPORT_SCHEMA
+
+    payload = {
+        "eligible": True, "reason": "clear", "confidence": 0.8,
+        "loss_reason_category": "price", "promise": "call_back",
+        "action_owner_role": "operator", "action_due_at": "2026-12-22T14:30",
+    }
+    unsupported = LossMapSignals.model_validate(payload)
+    assert unsupported.eligible is False
+    assert unsupported.reason == "insufficient_evidence"
+    assert unsupported.next_action == "manual_review"
+
+    payload["evidence"] = [
+        {"signal": signal, "timestamp_from": 1, "timestamp_to": 2}
+        for signal in ("loss_reason", "promise", "action_due")
+    ]
+    supported = LossMapSignals.model_validate(payload)
+    assert supported.eligible is True
+    assert supported.action_due_at == "2026-12-22T14:30"
+    assert set(("loss_reason_category", "promise", "action_owner_role", "action_due_at")) <= set(
+        REPORT_SCHEMA["properties"]["loss_map_signals"]["required"]
+    )
+    with pytest.raises(ValidationError):
+        LossMapSignals.model_validate({"action_due_at": "tomorrow"})
+    with pytest.raises(ValidationError):
+        LossMapSignals.model_validate({"action_owner_role": "Anna"})
+
+
 def test_pipeline_requires_review_when_speaker_roles_conflict() -> None:
     settings = Settings(_env_file=None, app_env="test")
     pipeline = CallQualityPipeline(
