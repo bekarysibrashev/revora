@@ -16,7 +16,7 @@ from app.core.data_protection import SensitiveDataProtectionError, decrypt_sensi
 from app.core.security import phone_hash_candidates
 from app.modules.auth.models import User, UserBranch, UserRole
 from app.modules.losses.models import LossOpportunity
-from app.modules.sales.models import Appointment, Call, Patient
+from app.modules.sales.models import Appointment, Call, Lead, Patient
 from app.modules.whatsapp.models import WhatsAppConversation, WhatsAppMessage
 from app.modules.whatsapp.security import WhatsAppDataProtectionError, decrypt_contact
 from app.modules.losses.repository import LossRepository
@@ -90,7 +90,7 @@ def _allowed(user: User, branch_id: UUID | None = None) -> None:
     if user.role not in {UserRole.OWNER, UserRole.MANAGER, UserRole.ADMINISTRATOR, UserRole.SALES_MANAGER}:
         raise AppError("FORBIDDEN", "Sales tasks are unavailable for this role", 403)
     allowed = {link.branch_id for link in user.branch_links}
-    if user.role in {UserRole.ADMINISTRATOR, UserRole.SALES_MANAGER} and (branch_id is None or branch_id not in allowed):
+    if user.role in {UserRole.ADMINISTRATOR, UserRole.SALES_MANAGER} and branch_id is not None and branch_id not in allowed:
         raise AppError("BRANCH_FORBIDDEN", "Task is outside your branch scope", 403)
     if branch_id and allowed and branch_id not in allowed:
         raise AppError("BRANCH_FORBIDDEN", "Task is outside your branch scope", 403)
@@ -131,7 +131,14 @@ async def list_tasks(session: AsyncSession, user: User) -> TaskList:
         SalesTask.tenant_id == user.tenant_id, SalesTask.opportunity_id.in_(ids)
     ))).all()}
     appointment_ids = [case.entity_id for case in cases if case.entity_type == "appointment" and case.entity_id]
+    lead_ids = [case.entity_id for case in cases if case.entity_type == "lead" and case.entity_id]
+    call_ids = [case.entity_id for case in cases if case.entity_type == "call" and case.entity_id]
+    whatsapp_ids = [case.entity_id for case in cases if case.entity_type == "whatsapp_message" and case.entity_id]
     patients = {}
+    source_hashes: dict[UUID, str] = {}
+    source_calls: dict[UUID, Call] = {}
+    source_messages: dict[UUID, WhatsAppMessage] = {}
+    source_conversations: dict[UUID, WhatsAppConversation] = {}
     phone_variants: dict[str, set[str]] = {}
     thresholds = {}
     if appointment_ids:
@@ -149,7 +156,38 @@ async def list_tasks(session: AsyncSession, user: User) -> TaskList:
                     phone_variants[row.phone_hash] = phone_hash_candidates(phone)
                 except (SensitiveDataProtectionError, ValueError):
                     pass
+    if lead_ids:
+        for lead in (await session.scalars(select(Lead).where(
+            Lead.tenant_id == user.tenant_id, Lead.id.in_(lead_ids)
+        ))).all():
+            source_hashes[lead.id] = lead.external_id
+            thresholds[lead.id] = (lead.last_contact_at, lead.last_contact_at)
+    if call_ids:
+        for source in (await session.scalars(select(Call).where(
+            Call.tenant_id == user.tenant_id, Call.id.in_(call_ids)
+        ))).all():
+            source_calls[source.id] = source
+            source_hashes[source.id] = source.phone_hash
+            thresholds[source.id] = (source.started_at, source.started_at)
+    if whatsapp_ids:
+        for source in (await session.scalars(select(WhatsAppMessage).where(
+            WhatsAppMessage.tenant_id == user.tenant_id, WhatsAppMessage.id.in_(whatsapp_ids)
+        ))).all():
+            source_messages[source.id] = source
+            thresholds[source.id] = (source.provider_timestamp or source.created_at, source.provider_timestamp or source.created_at)
+        conversation_ids = [source.conversation_id for source in source_messages.values()]
+        if conversation_ids:
+            for conversation in (await session.scalars(select(WhatsAppConversation).where(
+                WhatsAppConversation.tenant_id == user.tenant_id,
+                WhatsAppConversation.id.in_(conversation_ids)
+            ))).all():
+                source_conversations[conversation.id] = conversation
+            for source in source_messages.values():
+                conversation = source_conversations.get(source.conversation_id)
+                if conversation:
+                    source_hashes[source.id] = conversation.contact_hash
     hashes = set(patients.values())
+    hashes.update(source_hashes.values())
     for variants in phone_variants.values():
         hashes.update(variants)
     canonical_by_hash = {candidate: canonical for canonical, variants in phone_variants.items() for candidate in variants}
@@ -191,19 +229,21 @@ async def list_tasks(session: AsyncSession, user: User) -> TaskList:
         if case.status in {"booked", "recovered", "dismissed"}:
             task.status = case.status
             task.closed_at = task.closed_at or now
-        phone_hash = patients.get(case.entity_id)
+        phone_hash = patients.get(case.entity_id) or source_hashes.get(case.entity_id)
         call = calls.get(phone_hash) if phone_hash else None
         conversation = conversations.get(phone_hash) if phone_hash else None
+        if case.entity_type == "whatsapp_message" and case.entity_id in source_messages:
+            conversation = source_conversations.get(source_messages[case.entity_id].conversation_id) or conversation
         message = messages.get(conversation.id) if conversation else None
         reply = replies.get(conversation.id) if conversation else None
         events = []
         start, updated = thresholds.get(case.entity_id, (case.detected_at, case.detected_at))
         threshold = start if case.loss_type == "no_show" else updated
-        if call and call.started_at >= threshold:
+        if call and call.started_at >= threshold and call.id != case.entity_id:
             events.append((call.started_at, "call", call.outcome or ("connected" if (call.duration_seconds or 0) > 0 else "unknown"), str(call.id)))
         if message:
             timestamp = message.provider_timestamp or message.created_at
-            if timestamp >= threshold:
+            if timestamp >= threshold and message.id != case.entity_id:
                 result = "patient_replied" if message.direction == "in" else message.status
                 events.append((timestamp, "whatsapp", result, str(message.id)))
         if events:
@@ -231,10 +271,10 @@ async def list_tasks(session: AsyncSession, user: User) -> TaskList:
             next_action=task.next_action, status=task.status,
             contact_channel=task.contact_channel, contact_result=task.contact_result,
             last_contact_at=task.last_contact_at,
-            phone_masked=call.phone_masked if call else (conversation.contact_masked if conversation else None),
+            phone_masked=(call.phone_masked if call else None) or (source_calls[case.entity_id].phone_masked if case.entity_id in source_calls else None) or (conversation.contact_masked if conversation else None),
             whatsapp_conversation_id=conversation.id if conversation else None,
             patient_reply=reply_text))
-    output.sort(key=lambda item: (item.status in {"booked", "recovered", "dismissed"}, item.due_at))
+    output.sort(key=lambda item: (item.status in {"booked", "recovered", "dismissed"}, item.priority != "critical", item.due_at))
     active = [item for item in output if item.status not in {"booked", "recovered", "dismissed"}]
     return TaskList(items=output, overdue=sum(item.due_at < now for item in active),
         due_today=sum(item.due_at.date() == now.date() for item in active))
