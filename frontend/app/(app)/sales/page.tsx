@@ -35,6 +35,10 @@ export default function SalesPage() {
           <Metric label="Просрочено" value={String(tasks.data.overdue)} />
           <Metric label="На сегодня" value={String(tasks.data.due_today)} />
           <Metric label="Всего заданий" value={String(tasks.data.items.length)} />
+          <Metric label="Контакт зафиксирован" value={String(tasks.data.items.filter(item => item.contact_channel).length)} />
+          <Metric label="Повторная запись" value={String(tasks.data.items.filter(item => item.status === "booked").length)} />
+          <Metric label="Подтверждена оплата" value={String(tasks.data.items.filter(item => item.status === "recovered").length)} />
+          <Metric label="Контакт → запись" value={percent(tasks.data.items.filter(item => item.contact_channel && item.status === "booked").length / Math.max(1, tasks.data.items.filter(item => item.contact_channel).length))} />
         </section>
         <section className="panel"><h2>Задачи отдела продаж</h2>
           <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
