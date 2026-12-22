@@ -1,4 +1,109 @@
 "use client";
-import {useQuery} from "@tanstack/react-query";import{api}from"@/shared/api-client";import{AsOf,DataState,DateFilters,Metric,PageHeader,money,percent,queryString,useFilters}from"@/shared/ui";
-type Sales={leads_total:number;leads_new:number;leads_won:number;leads_lost:number;lead_conversion_rate:string;appointments_total:number;appointments_completed:number;appointments_cancelled:number;appointments_no_show:number;appointment_completion_rate:string;paid_revenue:string;meta:{data_as_of:string|null}};
-export default function SalesPage(){const {filters}=useFilters(),q=queryString(filters),d=useQuery({queryKey:["sales",q],queryFn:()=>api<Sales>(`/sales/overview?${q}`)});return <><PageHeader title="Продажи и записи" subtitle="Путь пациента от первого обращения до оплаты" action={<DateFilters/>}/><DataState loading={d.isLoading} error={d.error}>{d.data&&<><section className="metric-grid"><Metric label="Все лиды" value={String(d.data.leads_total)} note={`${d.data.leads_new} новых`}/><Metric label="Конверсия" value={percent(d.data.lead_conversion_rate)} note={`${d.data.leads_won} выиграно`}/><Metric label="Выполнение записей" value={percent(d.data.appointment_completion_rate)} note={`${d.data.appointments_completed} завершено`}/><Metric label="Оплаченная выручка" value={money(d.data.paid_revenue)}/></section><div className="two-col"><section className="panel"><h2>Воронка лидов</h2><Funnel label="Всего" value={d.data.leads_total} max={d.data.leads_total}/><Funnel label="Выиграно" value={d.data.leads_won} max={d.data.leads_total}/><Funnel label="Потеряно" value={d.data.leads_lost} max={d.data.leads_total}/></section><section className="panel"><h2>Статусы записей</h2><div className="status-list"><span>Всего<strong>{d.data.appointments_total}</strong></span><span>Завершено<strong className="good">{d.data.appointments_completed}</strong></span><span>Отменено<strong>{d.data.appointments_cancelled}</strong></span><span>Не пришли<strong className="bad">{d.data.appointments_no_show}</strong></span></div></section></div><AsOf value={d.data.meta.data_as_of}/></>}</DataState></>};function Funnel({label,value,max}:{label:string;value:number;max:number}){return <div className="funnel"><div><span>{label}</span><strong>{value}</strong></div><i><b style={{width:`${max?Math.max(3,value/max*100):0}%`}}/></i></div>}
+
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "@/shared/api-client";
+import { AsOf, DataState, DateFilters, Metric, PageHeader, money, percent, queryString, useFilters } from "@/shared/ui";
+
+type Sales = { leads_total: number; leads_new: number; leads_won: number; leads_lost: number; lead_conversion_rate: string; appointments_total: number; appointments_completed: number; appointments_cancelled: number; appointments_no_show: number; appointment_completion_rate: string; paid_revenue: string; meta: { data_as_of: string | null } };
+type Task = { id: string; title: string; loss_type: string; priority: string; assigned_user_id: string | null; due_at: string; next_action: string; status: string; contact_channel: string | null; contact_result: string | null; patient_reply: string | null; phone_masked: string | null; whatsapp_conversation_id: string | null };
+type Tasks = { items: Task[]; overdue: number; due_today: number };
+type Assignee = { id: string; name: string };
+
+export default function SalesPage() {
+  const [tab, setTab] = useState<"overview" | "tasks">("tasks");
+  const [taskFilter, setTaskFilter] = useState<"today" | "overdue" | "all">("today");
+  const { filters } = useFilters();
+  const q = queryString(filters);
+  const client = useQueryClient();
+  const overview = useQuery({ queryKey: ["sales", q], queryFn: () => api<Sales>(`/sales/overview?${q}`), enabled: tab === "overview" });
+  const tasks = useQuery({ queryKey: ["sales-tasks"], queryFn: () => api<Tasks>("/sales/tasks"), enabled: tab === "tasks", refetchInterval: 60000 });
+  const assignees = useQuery({ queryKey: ["sales-task-assignees"], queryFn: () => api<Assignee[]>("/sales/task-assignees"), enabled: tab === "tasks" });
+  const change = useMutation({
+    mutationFn: ({ id, due_at, next_action, assigned_user_id }: { id: string; due_at: string; next_action: string; assigned_user_id?: string }) => api<Task>(`/sales/tasks/${id}`, { method: "PATCH", body: JSON.stringify({ due_at, next_action, assigned_user_id }) }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["sales-tasks"] }),
+  });
+  return <>
+    <PageHeader title="Продажи и записи" subtitle="Очередь возврата пациентов и результаты контактов" action={tab === "overview" ? <DateFilters /> : undefined} />
+    <div className="panel" style={{ display: "flex", gap: 8, marginBottom: 16 }}>
+      <button type="button" onClick={() => setTab("tasks")} aria-pressed={tab === "tasks"}>Задачи</button>
+      <button type="button" onClick={() => setTab("overview")} aria-pressed={tab === "overview"}>Сводка</button>
+    </div>
+    {tab === "tasks" ? <DataState loading={tasks.isLoading} error={tasks.error}>
+      {tasks.data && <>
+        <section className="metric-grid">
+          <Metric label="Просрочено" value={String(tasks.data.overdue)} />
+          <Metric label="На сегодня" value={String(tasks.data.due_today)} />
+          <Metric label="Всего заданий" value={String(tasks.data.items.length)} />
+        </section>
+        <section className="panel"><h2>Задачи отдела продаж</h2>
+          <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+            <button type="button" aria-pressed={taskFilter === "today"} onClick={() => setTaskFilter("today")}>Сегодня</button>
+            <button type="button" aria-pressed={taskFilter === "overdue"} onClick={() => setTaskFilter("overdue")}>Просрочено</button>
+            <button type="button" aria-pressed={taskFilter === "all"} onClick={() => setTaskFilter("all")}>Все</button>
+          </div>
+          {tasks.data.items.length === 0 ? <p>Пока нет случаев для работы. Создайте Карту потерь после загрузки данных 1С.</p> :
+            <div style={{ overflowX: "auto" }}><table style={{ width: "100%", borderSpacing: "0 12px", textAlign: "left" }}>
+              <thead><tr><th>Случай</th><th>Контакт</th><th>Ответственный</th><th>Срок</th><th>Следующий шаг</th><th>Статус</th></tr></thead>
+              <tbody>{tasks.data.items.filter(task => visibleTask(task, taskFilter)).map(task => <TaskRow key={task.id} task={task} assignees={assignees.data || []} save={change.mutate} pending={change.isPending} />)}</tbody>
+            </table></div>}
+          {change.error && <p role="alert">{String(change.error)}</p>}
+        </section>
+      </>}
+    </DataState> : <DataState loading={overview.isLoading} error={overview.error}>
+      {overview.data && <><section className="metric-grid">
+        <Metric label="Все лиды" value={String(overview.data.leads_total)} note={`${overview.data.leads_new} новых`} />
+        <Metric label="Конверсия" value={percent(overview.data.lead_conversion_rate)} note={`${overview.data.leads_won} выиграно`} />
+        <Metric label="Выполнение записей" value={percent(overview.data.appointment_completion_rate)} note={`${overview.data.appointments_completed} завершено`} />
+        <Metric label="Оплаченная выручка" value={money(overview.data.paid_revenue)} />
+      </section><div className="two-col"><section className="panel"><h2>Воронка лидов</h2>
+        <Funnel label="Всего" value={overview.data.leads_total} max={overview.data.leads_total} />
+        <Funnel label="Выиграно" value={overview.data.leads_won} max={overview.data.leads_total} />
+        <Funnel label="Потеряно" value={overview.data.leads_lost} max={overview.data.leads_total} />
+      </section><section className="panel"><h2>Статусы записей</h2><div className="status-list">
+        <span>Всего<strong>{overview.data.appointments_total}</strong></span>
+        <span>Завершено<strong className="good">{overview.data.appointments_completed}</strong></span>
+        <span>Отменено<strong>{overview.data.appointments_cancelled}</strong></span>
+        <span>Не пришли<strong className="bad">{overview.data.appointments_no_show}</strong></span>
+      </div></section></div><AsOf value={overview.data.meta.data_as_of} /></>}
+    </DataState>}
+  </>;
+}
+
+function TaskRow({ task, assignees, save, pending }: { task: Task; assignees: Assignee[]; save: (value: { id: string; due_at: string; next_action: string; assigned_user_id?: string }) => void; pending: boolean }) {
+  const [due, setDue] = useState(localDateTime(task.due_at));
+  const [action, setAction] = useState(task.next_action);
+  const [assignee, setAssignee] = useState(task.assigned_user_id || "");
+  const closed = ["booked", "recovered", "dismissed"].includes(task.status);
+  return <tr>
+    <td><strong>{task.title}</strong><br /><small>{task.loss_type} · {task.priority}</small></td>
+    <td>{task.phone_masked || "Номер недоступен"}<br /><small>{task.contact_channel ? `${task.contact_channel}: ${task.contact_result || "—"}` : "Контакта пока нет"}</small>
+      {task.patient_reply && <><br /><small>Ответ: {task.patient_reply}</small></>}
+      {task.whatsapp_conversation_id && <><br /><a href="/whatsapp">Открыть WhatsApp</a></>}</td>
+    <td><select aria-label="Ответственный" value={assignee} onChange={event => setAssignee(event.target.value)} disabled={closed}>
+      <option value="">Отдел продаж</option>{assignees.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+    </select></td>
+    <td><input aria-label="Срок задачи" type="datetime-local" value={due} onChange={event => setDue(event.target.value)} disabled={closed} /></td>
+    <td><input aria-label="Следующий шаг" value={action} onChange={event => setAction(event.target.value)} disabled={closed} />
+      {!closed && <button type="button" disabled={pending || !due || !action.trim()} onClick={() => save({ id: task.id, due_at: new Date(due).toISOString(), next_action: action, assigned_user_id: assignee || undefined })}>Сохранить</button>}</td>
+    <td>{({ pending: "Ожидает", contacted: "Контакт", booked: "Записан", recovered: "Оплата", dismissed: "Закрыт" } as Record<string, string>)[task.status] || task.status}</td>
+  </tr>;
+}
+
+function visibleTask(task: Task, filter: "today" | "overdue" | "all") {
+  if (filter === "all") return true;
+  if (["booked", "recovered", "dismissed"].includes(task.status)) return false;
+  const due = new Date(task.due_at);
+  const now = new Date();
+  return filter === "overdue" ? due < now : due.toDateString() === now.toDateString();
+}
+
+function localDateTime(value: string) {
+  const date = new Date(value);
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 16);
+}
+
+function Funnel({ label, value, max }: { label: string; value: number; max: number }) {
+  return <div className="funnel"><div><span>{label}</span><strong>{value}</strong></div><i><b style={{ width: `${max ? Math.max(3, value / max * 100) : 0}%` }} /></i></div>;
+}
