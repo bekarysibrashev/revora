@@ -175,7 +175,7 @@ class MarketingService:
                 if not leads else
                 "Не все лиды сопоставлены с пациентами 1С"
                 if any(row[1] is None for row in leads) else
-                "В CRM меньше лидов кампании, чем в Meta"
+                "Показатели лидов Meta и CRM расходятся; проверьте определения и метки"
                 if campaign.leads > len(leads) else
                 "Нет подтверждённых визитов в 1С"
                 if not visits else
@@ -188,6 +188,9 @@ class MarketingService:
                 account_external_id=campaign.account_external_id,
                 campaign_external_id=campaign_id,
                 campaign_name=campaign.campaign_name,
+                sample_lead_ids=[row[0] for row in sorted(
+                    leads, key=lambda row: (row[2], str(row[0]))
+                )[:10]],
                 spend=campaign.spend, spend_currency=campaign.currency,
                 meta_leads=campaign.leads, matched_leads=len(leads),
                 booked_leads=bookings, visited_leads=visits, paid_leads=payers,

@@ -31,6 +31,7 @@ class MetaCampaignFunnel(BaseModel):
     account_external_id: str
     campaign_external_id: str
     campaign_name: str
+    sample_lead_ids: list[UUID]
     spend: Decimal
     spend_currency: str
     meta_leads: int
@@ -58,6 +59,10 @@ class MetaFunnelResponse(BaseModel):
         "Лиды созданы в периоде; записи, визиты и оплаты произошли в периоде "
         "после лида. Доход учитывается только после подтверждённого визита "
         "и оплаты 1С. ROMI рассчитан по выручке, без себестоимости лечения."
+    )
+    id_contract: str = (
+        "campaign_external_id = Meta campaign_id; sample_lead_ids = leads.id. "
+        "Задачи продаж имеют отдельный task.id."
     )
 
 

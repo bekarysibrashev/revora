@@ -43,6 +43,7 @@ def test_funnel_requires_visit_before_payment_and_deduplicates_leads():
     assert (first_result.matched_leads, first_result.visited_leads,
             first_result.paid_leads, first_result.confirmed_revenue) == (2, 1, 0, 0)
     assert first_result.romi is None
+    assert set(first_result.sample_lead_ids) == {first, unmatched}
     assert (second_result.booked_leads, second_result.visited_leads,
             second_result.paid_leads, second_result.confirmed_revenue) == (1, 1, 1, 300)
     assert second_result.cac == 100
