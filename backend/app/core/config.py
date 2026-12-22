@@ -138,6 +138,8 @@ class Settings(BaseSettings):
     embedded_whatsapp_operations_worker: bool = True
     whatsapp_operations_interval_seconds: int = Field(default=5, ge=2, le=60)
     whatsapp_delivery_max_attempts: int = Field(default=5, ge=1, le=12)
+    embedded_sales_tasks_worker: bool = True
+    sales_tasks_refresh_interval_seconds: int = Field(default=300, ge=60, le=3600)
 
     # Telegram staff bot. The token is configured only in the bot process.
     telegram_bot_token: SecretStr = SecretStr("")

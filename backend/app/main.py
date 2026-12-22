@@ -39,6 +39,7 @@ from app.modules.integrations.router import router as integrations_router
 from app.modules.marketing.router import router as marketing_router
 from app.modules.marketing.embedded_worker import EmbeddedMetaSyncWorker
 from app.modules.sales.router import router as sales_router
+from app.modules.sales.embedded_worker import EmbeddedSalesTasksWorker
 from app.modules.reports.router import router as reports_router
 from app.modules.tenancy.router import router as tenancy_router
 from app.modules.telegram.router import router as telegram_router
@@ -58,6 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     meta_sync_worker = EmbeddedMetaSyncWorker(settings)
     knowledge_sheet_worker = EmbeddedKnowledgeSheetWorker(settings)
     whatsapp_operations_worker = EmbeddedWhatsAppOperationsWorker(settings)
+    sales_tasks_worker = EmbeddedSalesTasksWorker(settings)
     telegram_worker = EmbeddedTelegramWorker(settings)
     department_worker = DepartmentWorker(settings)
 
@@ -93,6 +95,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         meta_sync_worker.start()
         knowledge_sheet_worker.start()
         whatsapp_operations_worker.start()
+        sales_tasks_worker.start()
         telegram_worker.start()
         department_worker.start()
         try:
@@ -102,6 +105,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await meta_sync_worker.stop()
             await knowledge_sheet_worker.stop()
             await whatsapp_operations_worker.stop()
+            await sales_tasks_worker.stop()
             await telegram_worker.stop()
             await department_worker.stop()
             logger.info("Stopping %s", settings.app_name)
