@@ -6,7 +6,7 @@ import { api } from "@/shared/api-client";
 import { AsOf, DataState, DateFilters, Metric, PageHeader, money, percent, queryString, useFilters } from "@/shared/ui";
 
 type Sales = { leads_total: number; leads_new: number; leads_won: number; leads_lost: number; lead_conversion_rate: string; appointments_total: number; appointments_completed: number; appointments_cancelled: number; appointments_no_show: number; appointment_completion_rate: string; paid_revenue: string; meta: { data_as_of: string | null } };
-type Task = { id: string; title: string; loss_type: string; priority: string; assigned_user_id: string | null; due_at: string; next_action: string; status: string; contact_channel: string | null; contact_result: string | null; patient_reply: string | null; phone_masked: string | null; whatsapp_conversation_id: string | null };
+type Task = { id: string; title: string; loss_type: string; priority: string; assigned_user_id: string | null; due_at: string; next_action: string; status: string; contact_channel: string | null; contact_result: string | null; patient_reply: string | null; phone_masked: string | null; phone_e164: string | null; whatsapp_conversation_id: string | null };
 type Tasks = { items: Task[]; overdue: number; due_today: number };
 type Assignee = { id: string; name: string };
 
@@ -81,7 +81,7 @@ function TaskRow({ task, assignees, save, pending }: { task: Task; assignees: As
   const closed = ["booked", "recovered", "dismissed"].includes(task.status);
   return <tr>
     <td><strong>{task.title}</strong><br /><small>{task.loss_type} · {task.priority}</small></td>
-    <td>{task.phone_masked || "Номер недоступен"}<br /><small>{task.contact_channel ? `${task.contact_channel}: ${task.contact_result || "—"}` : "Контакта пока нет"}</small>
+    <td>{task.phone_e164 ? <a href={`tel:${task.phone_e164}`}>{task.phone_e164}</a> : (task.phone_masked || "Номер недоступен")}<br /><small>{task.contact_channel ? `${task.contact_channel}: ${task.contact_result || "—"}` : "Контакта пока нет"}</small>
       {task.patient_reply && <><br /><small>Ответ: {task.patient_reply}</small></>}
       {task.whatsapp_conversation_id && <><br /><a href="/whatsapp">Открыть WhatsApp</a></>}</td>
     <td><select aria-label="Ответственный" value={assignee} onChange={event => setAssignee(event.target.value)} disabled={closed}>
