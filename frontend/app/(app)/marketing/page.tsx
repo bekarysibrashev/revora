@@ -39,15 +39,18 @@ type MetaStatus = {
     currency: string;
     timezone_name: string;
     last_error: string | null;
+    last_synced_at: string | null;
   }[];
 };
 
 type MetaFunnel = {
   definition: string;
+  id_contract: string;
   campaigns: {
     account_external_id: string;
     campaign_external_id: string;
     campaign_name: string;
+    sample_lead_ids: string[];
     spend: string;
     spend_currency: string;
     meta_leads: number;
@@ -67,6 +70,58 @@ type MetaFunnel = {
     data_gap: string | null;
   }[];
 };
+
+type DataQuality = {
+  datasets: { key: string; name: string; record_count: number; status: string; latest_at: string | null }[];
+};
+
+type MarketingTaskCard = {
+  title: string;
+  kind: "Проверка фактов" | "Гипотеза";
+  goal: string;
+  owner: string;
+  due: string;
+  action: string;
+  evidence: string;
+  blocker: string;
+};
+
+function campaignTasks(item: MetaFunnel["campaigns"][number]): MarketingTaskCard[] {
+  const campaignId = item.campaign_external_id;
+  const sample = item.sample_lead_ids[0];
+  return [
+    {
+      title: "Сверить путь обращения",
+      kind: "Проверка фактов",
+      goal: "Установить, где теряется связь кампании с результатом",
+      owner: "Маркетолог + руководитель продаж (назначить)",
+      due: "2 рабочих дня после назначения",
+      action: `Сверить Meta campaign_id ${campaignId} с обращениями CRM, записями, визитами и оплатами 1С.`,
+      evidence: `Факт за период: Meta ${item.meta_leads}, CRM ${item.matched_leads}, запись ${item.booked_leads}, визит ${item.visited_leads}, оплата ${item.paid_leads}. Для закрытия задачи нужна сверка ID и причин разрыва. ${sample ? `Пример Lead.id: ${sample}.` : "ID обращений пока нет."}`,
+      blocker: item.data_gap || "Нужна сверка исходных записей; задача ещё не назначена.",
+    },
+    {
+      title: "Проверить конкурентный оффер",
+      kind: "Гипотеза",
+      goal: "Найти проверяемое отличие предложения кампании",
+      owner: "Маркетолог (назначить)",
+      due: "5 рабочих дней после назначения",
+      action: "Собрать три публичных предложения конкурентов с URL и датой; подготовить один вариант отличающегося оффера для согласования.",
+      evidence: "Результат задачи: три источника и утверждённый бриф. Влияние на записи и оплаты пока не измерено.",
+      blocker: "Источники конкурентов и новый оффер ещё не проверены.",
+    },
+    {
+      title: "Подготовить контент-тест",
+      kind: "Гипотеза",
+      goal: "Проверить, улучшит ли сообщение следующий этап воронки",
+      owner: "Контент-маркетолог (назначить)",
+      due: "7 рабочих дней после назначения",
+      action: `Подготовить два варианта объявления с меткой campaign_id ${campaignId} и критерием сравнения; передать на согласование.`,
+      evidence: "Результат задачи: два макета и план измерения. Эффект появится только после согласованного запуска и проверки оплат.",
+      blocker: "Публикация и изменение бюджета не разрешены; нужны пределы и согласование владельца.",
+    },
+  ];
+}
 
 type MetaOverview = {
   total_spend: string;
@@ -220,6 +275,7 @@ export default function MarketingPage() {
   const metaQuery = new URLSearchParams(query);
   if (selectedAccount) metaQuery.set("account_id", selectedAccount);
   const [showStopped, setShowStopped] = useState(false);
+  const [selectedCampaignId, setSelectedCampaignId] = useState("");
   const overview = useQuery({
     queryKey: ["marketing", query],
     queryFn: () => api<Overview>(`/marketing/overview?${query}`),
@@ -240,15 +296,20 @@ export default function MarketingPage() {
     queryFn: () => api<MetaFunnel>(`/marketing/meta/funnel?${metaQuery.toString()}`),
     refetchInterval: 300_000,
   });
-  const funnelActions = (funnel.data?.campaigns || []).flatMap((item) => {
-    if (item.matched_leads === 0 || item.matched_leads < item.meta_leads)
-      return [`${item.campaign_name}: Meta показывает ${item.meta_leads} лидов, CRM связывает ${item.matched_leads}. Проверьте метки и загрузку обращений.`];
-    if (item.matched_leads >= 3 && item.booked_leads === 0) return [`${item.campaign_name}: ${item.matched_leads} обращений без записи. Проверьте обработку лидов.`];
-    if (item.booked_leads >= 3 && item.visited_leads === 0) return [`${item.campaign_name}: ${item.booked_leads} записей без визита. Проверьте подтверждения и неявки.`];
-    if (item.visited_leads > 0 && item.paid_leads === 0) return [`${item.campaign_name}: ${item.visited_leads} пациентов посетили клинику без подтверждённой оплаты. Проверьте статусы оплат в 1С.`];
-    if (item.data_gap) return [`${item.campaign_name}: ${item.data_gap}. Проверьте исходные данные.`];
-    return [];
-  }).slice(0, 3);
+  const quality = useQuery({
+    queryKey: ["marketing-source-quality", query],
+    queryFn: () => api<DataQuality>(`/analytics/quality?${query}`),
+    refetchInterval: 300_000,
+  });
+  const focusedCampaign = funnel.data?.campaigns.find((item) => item.campaign_external_id === selectedCampaignId)
+    || funnel.data?.campaigns[0];
+  const taskCards = focusedCampaign ? campaignTasks(focusedCampaign) : [];
+  const funnelStages = focusedCampaign ? [
+    { stage: "Обращения CRM", count: focusedCampaign.matched_leads },
+    { stage: "Записи", count: focusedCampaign.booked_leads },
+    { stage: "Визиты", count: focusedCampaign.visited_leads },
+    { stage: "Оплаты", count: focusedCampaign.paid_leads },
+  ] : [];
 
   function chooseMetaAccount(value: string) {
     const params = new URLSearchParams(search.toString());
@@ -510,38 +571,61 @@ export default function MarketingPage() {
 
       <DataState loading={funnel.isLoading} error={funnel.error}>
         {funnel.data && (
-          <section className="panel">
-            <div className="panel-head"><div><h2>От рекламы до оплаты</h2><p>{funnel.data.definition}</p></div></div>
-            {funnel.data.campaigns.length ? (
+          <section className="panel marketing-workspace">
+            <div className="panel-head">
+              <div><p className="eyebrow">Рабочее место маркетинга</p><h2>Одна кампания: от расхода до оплаты</h2></div>
+              {focusedCampaign && <label>Кампания{" "}
+                <select value={focusedCampaign.campaign_external_id} onChange={(event) => setSelectedCampaignId(event.target.value)}>
+                  {funnel.data.campaigns.map((item) => <option key={`${item.account_external_id}:${item.campaign_external_id}`} value={item.campaign_external_id}>{item.campaign_name}</option>)}
+                </select>
+              </label>}
+            </div>
+            {focusedCampaign ? (
               <>
-                <ResponsiveContainer width="100%" height={Math.max(220, Math.min(480, funnel.data.campaigns.length * 48 + 70))}>
-                  <BarChart data={funnel.data.campaigns.slice(0, 8)} layout="vertical" margin={{ left: 20, right: 25 }}>
-                    <CartesianGrid strokeDasharray="3 3" horizontal={false} />
-                    <XAxis type="number" allowDecimals={false} />
-                    <YAxis type="category" dataKey="campaign_name" width={180} tick={{ fontSize: 11 }} />
-                    <Tooltip />
-                    <Bar dataKey="matched_leads" name="Обращения" fill="#B9D7C8" />
-                    <Bar dataKey="booked_leads" name="Записи" fill="#7EAA95" />
-                    <Bar dataKey="visited_leads" name="Визиты" fill="#4F9278" />
-                    <Bar dataKey="paid_leads" name="Оплаты" fill="#2F725B" />
-                  </BarChart>
-                </ResponsiveContainer>
-                <div className="table-wrap">
-                  <table><thead><tr><th>Кампания</th><th>Расход</th><th>Лиды Meta / CRM</th><th>Записи</th><th>Визиты</th><th>Оплаты</th><th>Доход 1С</th><th>CPL / запись / CAC</th><th>Конверсия: запись / визит / оплата</th><th>ROMI</th><th>Покрытие</th></tr></thead>
-                    <tbody>{funnel.data.campaigns.map((item) => <tr key={`${item.account_external_id}:${item.campaign_external_id}`}>
-                      <td><strong>{item.campaign_name}</strong></td>
-                      <td>{currency(item.spend, item.spend_currency)}</td>
-                      <td>{item.meta_leads} / {item.matched_leads}</td>
-                      <td>{item.booked_leads}</td><td>{item.visited_leads}</td><td>{item.paid_leads}</td>
-                      <td>{item.revenue_currency && item.confirmed_revenue !== null ? currency(item.confirmed_revenue, item.revenue_currency) : "—"}</td>
-                      <td>{item.cpl ? currency(item.cpl, item.spend_currency) : "—"} / {item.cost_per_booking ? currency(item.cost_per_booking, item.spend_currency) : "—"} / {item.cac ? currency(item.cac, item.spend_currency) : "—"}</td>
-                      <td>{[item.lead_to_booking, item.booking_to_visit, item.visit_to_payment].map(value => value === null ? "—" : `${(Number(value) * 100).toFixed(0)}%`).join(" / ")}</td>
-                      <td>{item.romi ? `${(Number(item.romi) * 100).toFixed(0)}%` : "—"}</td>
-                      <td>{item.data_gap || "Связь подтверждена"}</td>
-                    </tr>)}</tbody>
-                  </table>
+                <div className="metric-grid four">
+                  <Metric label="Расход Meta" value={currency(focusedCampaign.spend, focusedCampaign.spend_currency)} />
+                  <Metric label="Лиды Meta / CRM" value={`${focusedCampaign.meta_leads} / ${focusedCampaign.matched_leads}`} />
+                  <Metric label="Визиты / оплаты" value={`${focusedCampaign.visited_leads} / ${focusedCampaign.paid_leads}`} />
+                  <Metric label="Оплата 1С" value={focusedCampaign.revenue_currency && focusedCampaign.confirmed_revenue !== null ? currency(focusedCampaign.confirmed_revenue, focusedCampaign.revenue_currency) : "—"} />
                 </div>
-                {!!funnelActions.length && <div className="insights"><h3>Следующие действия</h3>{funnelActions.map((action) => <p key={action}>{action}</p>)}</div>}
+                <div className="marketing-work-grid">
+                  <div className="marketing-work-chart">
+                    <h3>Воронка подтверждённых событий</h3>
+                    <ResponsiveContainer width="100%" height={250}>
+                      <BarChart data={funnelStages} layout="vertical" margin={{ left: 12, right: 24 }}>
+                        <CartesianGrid strokeDasharray="3 3" horizontal={false} />
+                        <XAxis type="number" allowDecimals={false} />
+                        <YAxis type="category" dataKey="stage" width={120} tick={{ fontSize: 12 }} />
+                        <Tooltip />
+                        <Bar dataKey="count" name="Количество" fill="#2F725B" radius={[0, 6, 6, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                    <div className="marketing-work-ratios">
+                      <span>CPL {focusedCampaign.cpl ? currency(focusedCampaign.cpl, focusedCampaign.spend_currency) : "—"}</span>
+                      <span>CAC {focusedCampaign.cac ? currency(focusedCampaign.cac, focusedCampaign.spend_currency) : "—"}</span>
+                      <span>ROMI {focusedCampaign.romi === null ? "—" : `${(Number(focusedCampaign.romi) * 100).toFixed(0)}%`}</span>
+                    </div>
+                  </div>
+                  <div className="marketing-work-quality">
+                    <h3>Качество данных</h3>
+                    <p>{focusedCampaign.data_gap || "Для связанных лидов есть подтверждённые события. Проверьте выборку ID перед выводом об эффекте."}</p>
+                    <small>Meta: {metaStatus.data?.accounts.find((account) => account.external_account_id === focusedCampaign.account_external_id)?.last_synced_at ? new Date(metaStatus.data.accounts.find((account) => account.external_account_id === focusedCampaign.account_external_id)!.last_synced_at!).toLocaleString("ru-RU") : "дата синхронизации неизвестна"}</small>
+                    {quality.isLoading && <small>Проверяем источники 1С…</small>}
+                    {quality.error && <small>Статус источников 1С недоступен.</small>}
+                    {quality.data?.datasets.filter((source) => ["leads", "appointments", "revenue", "attribution"].includes(source.key)).map((source) =>
+                      <div className="marketing-source-row" key={source.key}><span>{source.name}</span><strong>{source.record_count} · {source.status}</strong></div>
+                    )}
+                    <details><summary>Правила расчёта и ID</summary><p>{funnel.data.definition}</p><p>{funnel.data.id_contract}</p></details>
+                  </div>
+                </div>
+                <div className="marketing-work-tasks">
+                  <div><h3>Три следующих решения</h3><p>Карточки предлагаются к назначению. Гипотезы не считаются результатом.</p></div>
+                  <div className="marketing-task-grid">{taskCards.map((task) => <article className="marketing-task-card" key={task.title}>
+                    <div className="marketing-task-head"><span>{task.kind}</span><strong>{task.due}</strong></div>
+                    <h4>{task.title}</h4>
+                    <dl><dt>Цель</dt><dd>{task.goal}</dd><dt>Владелец</dt><dd>{task.owner}</dd><dt>Действие</dt><dd>{task.action}</dd><dt>Доказательство результата</dt><dd>{task.evidence}</dd><dt>Блокировка</dt><dd>{task.blocker}</dd></dl>
+                  </article>)}</div>
+                </div>
               </>
             ) : <p className="empty">За выбранный период нет кампаний с расходами.</p>}
           </section>
