@@ -91,13 +91,13 @@ function campaignTasks(item: MetaFunnel["campaigns"][number]): MarketingTaskCard
   const sample = item.sample_lead_ids[0];
   return [
     {
-      title: "Сверить путь обращения",
-      kind: "Проверка фактов",
-      goal: "Установить, где теряется связь кампании с результатом",
+      title: "Стратегия: проверить главный разрыв",
+      kind: "Гипотеза",
+      goal: "Найти проверяемый способ улучшить слабый этап воронки",
       owner: "Маркетолог + руководитель продаж (назначить)",
       due: "2 рабочих дня после назначения",
-      action: `Сверить Meta campaign_id ${campaignId} с обращениями CRM, записями, визитами и оплатами 1С.`,
-      evidence: `Факт за период: Meta ${item.meta_leads}, CRM ${item.matched_leads}, запись ${item.booked_leads}, визит ${item.visited_leads}, оплата ${item.paid_leads}. Для закрытия задачи нужна сверка ID и причин разрыва. ${sample ? `Пример Lead.id: ${sample}.` : "ID обращений пока нет."}`,
+      action: `Сверить десять обращений по Meta campaign_id ${campaignId} с продажами и предложить один тест для слабого этапа.`,
+      evidence: `Факт за период: Meta ${item.meta_leads}, CRM ${item.matched_leads}, запись ${item.booked_leads}, визит ${item.visited_leads}, оплата ${item.paid_leads}. Результат задачи: список ID, причина разрыва и согласованный тест. ${sample ? `Пример Lead.id: ${sample}.` : "ID обращений пока нет."}`,
       blocker: item.data_gap || "Нужна сверка исходных записей; задача ещё не назначена.",
     },
     {
