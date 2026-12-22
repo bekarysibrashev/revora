@@ -241,8 +241,8 @@ async def list_tasks(session: AsyncSession, user: User) -> TaskList:
         message = messages.get(conversation.id) if conversation else None
         reply = replies.get(conversation.id) if conversation else None
         events = []
-        start, updated = thresholds.get(case.entity_id, (case.detected_at, case.detected_at))
-        threshold = start if case.loss_type == "no_show" else updated
+        source_time = thresholds.get(case.entity_id, (case.detected_at, case.detected_at))[0]
+        threshold = source_time if case.entity_type in {"call", "whatsapp_message"} or case.loss_type == "no_show" else case.detected_at
         if call and call.started_at >= threshold and call.id != case.entity_id:
             events.append((call.started_at, "call", call.outcome or ("connected" if (call.duration_seconds or 0) > 0 else "unknown"), str(call.id)))
         if message:
