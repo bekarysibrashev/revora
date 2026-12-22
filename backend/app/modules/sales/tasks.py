@@ -42,6 +42,9 @@ class SalesTask(UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin, Base):
 class TaskItem(BaseModel):
     id: UUID
     opportunity_id: UUID
+    lead_id: UUID | None = None
+    campaign_external_id: str | None = None
+    source_at: datetime | None = None
     title: str
     loss_type: str
     priority: str
@@ -137,6 +140,7 @@ async def list_tasks(session: AsyncSession, user: User) -> TaskList:
     whatsapp_ids = [case.entity_id for case in cases if case.entity_type == "whatsapp_message" and case.entity_id]
     patients = {}
     patient_phones: dict[UUID, str] = {}
+    lead_by_id: dict[UUID, Lead] = {}
     source_hashes: dict[UUID, str] = {}
     source_calls: dict[UUID, Call] = {}
     source_messages: dict[UUID, WhatsAppMessage] = {}
@@ -164,6 +168,7 @@ async def list_tasks(session: AsyncSession, user: User) -> TaskList:
         for lead in (await session.scalars(select(Lead).where(
             Lead.tenant_id == user.tenant_id, Lead.id.in_(lead_ids)
         ))).all():
+            lead_by_id[lead.id] = lead
             source_hashes[lead.id] = lead.external_id
             thresholds[lead.id] = (lead.last_contact_at, lead.last_contact_at)
     if call_ids:
@@ -196,6 +201,13 @@ async def list_tasks(session: AsyncSession, user: User) -> TaskList:
         hashes.update(variants)
     canonical_by_hash = {candidate: canonical for canonical, variants in phone_variants.items() for candidate in variants}
     canonical_by_hash.update({canonical: canonical for canonical in patients.values()})
+    lead_by_hash: dict[str, Lead] = {}
+    if hashes:
+        for lead in (await session.scalars(select(Lead).where(
+            Lead.tenant_id == user.tenant_id, Lead.external_id.in_(hashes)
+        ))).all():
+            lead_by_id[lead.id] = lead
+            lead_by_hash[canonical_by_hash.get(lead.external_id, lead.external_id)] = lead
     calls: dict[str, Call] = {}
     conversations: dict[str, WhatsAppConversation] = {}
     messages: dict[UUID, WhatsAppMessage] = {}
@@ -234,6 +246,7 @@ async def list_tasks(session: AsyncSession, user: User) -> TaskList:
             task.status = case.status
             task.closed_at = task.closed_at or now
         phone_hash = patients.get(case.entity_id) or source_hashes.get(case.entity_id)
+        lead = lead_by_id.get(case.entity_id) if case.entity_type == "lead" else lead_by_hash.get(phone_hash)
         call = calls.get(phone_hash) if phone_hash else None
         conversation = conversations.get(phone_hash) if phone_hash else None
         if case.entity_type == "whatsapp_message" and case.entity_id in source_messages:
@@ -269,7 +282,11 @@ async def list_tasks(session: AsyncSession, user: User) -> TaskList:
                     reply_text = decrypt_contact(reply.body_ciphertext, secret)[:300]
                 except WhatsAppDataProtectionError:
                     pass
-        output.append(TaskItem(id=task.id, opportunity_id=case.id, title=case.title,
+        output.append(TaskItem(id=task.id, opportunity_id=case.id,
+            lead_id=lead.id if lead else None,
+            campaign_external_id=(lead.attribution_data or {}).get("campaign_id") if lead and lead.source == "meta" else None,
+            source_at=thresholds.get(case.entity_id, (case.detected_at,))[0],
+            title=case.title,
             loss_type=case.loss_type, priority=case.severity, branch_id=case.branch_id,
             assigned_user_id=task.assigned_user_id, due_at=task.due_at,
             next_action=task.next_action, status=task.status,
