@@ -4,11 +4,13 @@ from uuid import UUID
 
 from app.core.errors import AppError
 from app.modules.auth.models import User, UserRole
-from app.modules.marketing.repository import MarketingRepository
+from app.modules.marketing.repository import CampaignJourney, MarketingRepository
 from app.modules.marketing.meta_client import MetaAdsClient, MetaAdsError
 from app.modules.marketing.schemas import (
     MarketingOverviewResponse,
     MarketingSourcePerformance,
+    MetaCampaignFunnel,
+    MetaFunnelResponse,
     MetaAdsAccountResponse,
     MetaAccountPerformance,
     MetaAdsOverviewResponse,
@@ -57,30 +59,151 @@ class MarketingService:
         for source in sources:
             spend = totals.spend_by_source.get(source, Decimal("0"))
             revenue = totals.revenue_by_source.get(source, Decimal("0"))
+            spend_currency = totals.spend_currency_by_source.get(source)
+            revenue_currency = totals.revenue_currency_by_source.get(source)
+            comparable = bool(revenue and spend_currency and spend_currency == revenue_currency)
             items.append(
                 MarketingSourcePerformance(
                     source=source,
+                    spend_currency=spend_currency,
+                    revenue_currency=revenue_currency,
                     spend=spend,
                     attributed_revenue=revenue,
-                    roas=revenue / spend if spend else None,
+                    roas=revenue / spend if spend and comparable else None,
                 )
             )
         total_spend = sum((item.spend for item in items), Decimal("0"))
         total_revenue = sum((item.attributed_revenue for item in items), Decimal("0"))
+        currencies = {
+            currency for currency in (
+                *totals.spend_currency_by_source.values(),
+                *totals.revenue_currency_by_source.values(),
+            ) if currency
+        }
+        total_currency = next(iter(currencies)) if len(currencies) == 1 else None
+        comparable_total = bool(total_revenue and total_currency and all(
+            item.spend_currency == item.revenue_currency == total_currency
+            for item in items if item.attributed_revenue
+        ))
         return MarketingOverviewResponse(
             total_spend=total_spend,
             total_attributed_revenue=total_revenue,
-            roas=total_revenue / total_spend if total_spend else None,
+            roas=total_revenue / total_spend if total_spend and comparable_total else None,
             # ROMI (return on marketing investment): profit from attributed
             # revenue net of spend, relative to spend. None (not -100%) when
             # there was no spend to divide by.
-            romi=(total_revenue - total_spend) / total_spend if total_spend else None,
+            romi=(total_revenue - total_spend) / total_spend if total_spend and comparable_total else None,
+            currency=total_currency,
             sources=items,
             date_from=date_from,
             date_to=date_to,
             branch_id=branch_id,
             data_as_of=totals.data_as_of,
         )
+
+    async def meta_funnel(
+        self, user: User, date_from: date, date_to: date,
+        account_id: str | None = None,
+    ) -> MetaFunnelResponse:
+        self._require_marketing_role(user)
+        self._validate_dates(date_from, date_to, maximum_days=90)
+        campaigns = await self.repository.meta_campaign_totals(
+            user.tenant_id, date_from, date_to, account_id
+        )
+        journey = await self.repository.campaign_journey(
+            user.tenant_id, date_from, date_to
+        )
+        return MetaFunnelResponse(
+            date_from=date_from, date_to=date_to,
+            campaigns=self._build_funnel(campaigns, journey),
+        )
+
+    @staticmethod
+    def _build_funnel(campaigns, journey: CampaignJourney) -> list[MetaCampaignFunnel]:
+        from collections import defaultdict
+
+        lead_by_id = {row[0]: row for row in journey.leads}
+        patient_leads = defaultdict(list)
+        for row in journey.leads:
+            if row[1] is not None:
+                patient_leads[row[1]].append(row)
+        for rows in patient_leads.values():
+            rows.sort(key=lambda row: (row[2], str(row[0])))
+
+        booked, visited, first_visit = set(), set(), {}
+        for appointment_id, patient_id, starts_at, has_reception, status in journey.appointments:
+            eligible = [row for row in patient_leads[patient_id] if row[2] <= starts_at]
+            if not eligible:
+                continue
+            lead_id = eligible[-1][0]
+            if status not in {"cancelled", "no_show"}:
+                booked.add(lead_id)
+            if has_reception:
+                visited.add(lead_id)
+                first_visit[lead_id] = min(first_visit.get(lead_id, starts_at), starts_at)
+
+        paid = set()
+        revenue = defaultdict(lambda: Decimal("0"))
+        currencies = defaultdict(set)
+        seen_payments = set()
+        for lead_id, payment_id, patient_id, occurred_at, amount, currency in journey.payments:
+            lead = lead_by_id.get(lead_id)
+            if (lead is None or lead[1] != patient_id
+                    or lead_id not in first_visit
+                    or occurred_at < first_visit[lead_id]
+                    or payment_id in seen_payments):
+                continue
+            seen_payments.add(payment_id)
+            campaign_id = lead[3]
+            revenue[campaign_id] += Decimal(amount)
+            currencies[campaign_id].add(currency)
+            if amount > 0:
+                paid.add(lead_id)
+
+        results = []
+        for campaign in campaigns:
+            campaign_id = campaign.campaign_external_id
+            leads = [row for row in journey.leads if row[3] == campaign_id]
+            lead_ids = {row[0] for row in leads}
+            bookings = len(lead_ids & booked)
+            visits = len(lead_ids & visited)
+            payers = len(lead_ids & paid)
+            revenue_currency = next(iter(currencies[campaign_id])) if len(currencies[campaign_id]) == 1 else None
+            comparable = revenue_currency == campaign.currency and payers > 0
+            gap = (
+                "Нет лидов с идентификатором кампании в CRM"
+                if not leads else
+                "Не все лиды сопоставлены с пациентами 1С"
+                if any(row[1] is None for row in leads) else
+                "В CRM меньше лидов кампании, чем в Meta"
+                if campaign.leads > len(leads) else
+                "Нет подтверждённых визитов в 1С"
+                if not visits else
+                "После визита нет подтверждённой оплаты в 1С"
+                if not payers else
+                "Валюты расходов и оплат различаются или смешаны"
+                if not comparable else None
+            )
+            results.append(MetaCampaignFunnel(
+                account_external_id=campaign.account_external_id,
+                campaign_external_id=campaign_id,
+                campaign_name=campaign.campaign_name,
+                spend=campaign.spend, spend_currency=campaign.currency,
+                meta_leads=campaign.leads, matched_leads=len(leads),
+                booked_leads=bookings, visited_leads=visits, paid_leads=payers,
+                confirmed_revenue=revenue[campaign_id] if len(currencies[campaign_id]) <= 1 else None,
+                revenue_currency=revenue_currency,
+                cpl=campaign.spend / campaign.leads if campaign.leads else None,
+                cost_per_booking=campaign.spend / bookings if bookings else None,
+                cac=campaign.spend / payers if payers else None,
+                lead_to_booking=Decimal(bookings) / len(leads) if leads else None,
+                booking_to_visit=Decimal(visits) / bookings if bookings else None,
+                visit_to_payment=Decimal(payers) / visits if visits else None,
+                romi=(revenue[campaign_id] - campaign.spend) / campaign.spend
+                if comparable and campaign.spend else None,
+                data_gap=gap,
+            ))
+        return results
 
     async def meta_status(self, user: User) -> MetaAdsStatusResponse:
         self._require_marketing_role(user)

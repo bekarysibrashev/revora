@@ -134,6 +134,8 @@ class FakeMarketingRepository:
             spend_by_source={"facebook": Decimal("100000"), "2gis": Decimal("50000")},
             revenue_by_source={"facebook": Decimal("400000")},
             data_as_of=datetime(2026, 7, 20, tzinfo=UTC),
+            spend_currency_by_source={"facebook": "KZT", "2gis": "KZT"},
+            revenue_currency_by_source={"facebook": "KZT"},
         )
 
 

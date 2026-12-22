@@ -8,6 +8,7 @@ from app.modules.auth.dependencies import CurrentUser
 from app.modules.marketing.dependencies import get_marketing_service
 from app.modules.marketing.schemas import (
     MarketingOverviewResponse,
+    MetaFunnelResponse,
     MetaAdsOverviewResponse,
     MetaAdsReconciliationResponse,
     MetaAdsStatusResponse,
@@ -47,6 +48,17 @@ async def meta_ads_overview(
     account_id: Annotated[str | None, Query(max_length=50)] = None,
 ) -> MetaAdsOverviewResponse:
     return await service.meta_overview(user, date_from, date_to, account_id)
+
+
+@router.get("/meta/funnel", response_model=MetaFunnelResponse)
+async def meta_campaign_funnel(
+    date_from: date,
+    date_to: date,
+    user: CurrentUser,
+    service: MarketingServiceDependency,
+    account_id: Annotated[str | None, Query(max_length=50)] = None,
+) -> MetaFunnelResponse:
+    return await service.meta_funnel(user, date_from, date_to, account_id)
 
 
 @router.post("/meta/sync", response_model=MetaAdsSyncResponse)

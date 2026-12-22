@@ -15,7 +15,7 @@ from app.modules.marketing.models import (
     MetaAdsAccount,
     MetaCampaignDailyMetric,
 )
-from app.modules.sales.models import Lead
+from app.modules.sales.models import Appointment, Lead
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,15 @@ class MarketingTotals:
     spend_by_source: dict[str, Decimal]
     revenue_by_source: dict[str, Decimal]
     data_as_of: datetime | None
+    spend_currency_by_source: dict[str, str | None]
+    revenue_currency_by_source: dict[str, str | None]
+
+
+@dataclass(frozen=True)
+class CampaignJourney:
+    leads: list[tuple]
+    appointments: list[tuple]
+    payments: list[tuple]
 
 
 @dataclass(frozen=True)
@@ -52,6 +61,21 @@ class MetaCampaignTotals:
 class MarketingRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
+
+    @staticmethod
+    def _confirmed_visit():
+        return (
+            select(Appointment.id)
+            .where(
+                Appointment.tenant_id == AttributionFact.tenant_id,
+                Appointment.patient_id == RevenueFact.patient_id,
+                Appointment.has_reception.is_(True),
+                Appointment.starts_at >= Lead.created_at,
+                Appointment.starts_at <= RevenueFact.occurred_at,
+            )
+            .correlate(AttributionFact, Lead, RevenueFact)
+            .exists()
+        )
 
     async def commit(self) -> None:
         await self.session.commit()
@@ -107,8 +131,12 @@ class MarketingRepository:
                 func.count(func.distinct(AttributionFact.currency)),
             )
             .join(RevenueFact, RevenueFact.id == AttributionFact.revenue_fact_id)
+            .join(Lead, Lead.id == AttributionFact.lead_id)
             .where(
                 AttributionFact.tenant_id == tenant_id,
+                Lead.tenant_id == tenant_id,
+                Lead.patient_id == RevenueFact.patient_id,
+                self._confirmed_visit(),
                 AttributionFact.source == "meta",
                 AttributionFact.attribution_data.has_key("campaign_id"),  # noqa: W601
                 RevenueFact.recognition_type == "payment",
@@ -134,6 +162,8 @@ class MarketingRepository:
                 MarketingSpendFact.source,
                 func.sum(MarketingSpendFact.amount),
                 func.max(MarketingSpendFact.updated_at),
+                func.max(MarketingSpendFact.currency),
+                func.count(func.distinct(MarketingSpendFact.currency)),
             )
             .where(
                 MarketingSpendFact.tenant_id == tenant_id,
@@ -151,10 +181,17 @@ class MarketingRepository:
                 AttributionFact.source,
                 func.sum(AttributionFact.attributed_amount),
                 func.max(AttributionFact.updated_at),
+                func.max(AttributionFact.currency),
+                func.count(func.distinct(AttributionFact.currency)),
             )
             .join(RevenueFact, RevenueFact.id == AttributionFact.revenue_fact_id)
+            .join(Lead, Lead.id == AttributionFact.lead_id)
             .where(
                 AttributionFact.tenant_id == tenant_id,
+                Lead.tenant_id == tenant_id,
+                Lead.patient_id == RevenueFact.patient_id,
+                self._confirmed_visit(),
+                RevenueFact.recognition_type == "payment",
                 RevenueFact.occurred_at >= self._start(date_from),
                 RevenueFact.occurred_at < self._end(date_to),
             )
@@ -168,7 +205,45 @@ class MarketingRepository:
             spend_by_source={row[0]: Decimal(row[1]) for row in spend_rows},
             revenue_by_source={row[0]: Decimal(row[1]) for row in revenue_rows},
             data_as_of=max(timestamps) if timestamps else None,
+            spend_currency_by_source={row[0]: row[3] if row[4] == 1 else None for row in spend_rows},
+            revenue_currency_by_source={row[0]: row[3] if row[4] == 1 else None for row in revenue_rows},
         )
+
+    async def campaign_journey(
+        self, tenant_id: UUID, date_from: date, date_to: date
+    ) -> CampaignJourney:
+        """Read first-party events; the service assigns each event to one lead."""
+        start, end = self._start(date_from), self._end(date_to)
+        leads = (await self.session.execute(
+            select(Lead.id, Lead.patient_id, Lead.created_at,
+                   Lead.attribution_data["campaign_id"].astext)
+            .where(Lead.tenant_id == tenant_id, Lead.source == "meta",
+                   Lead.created_at >= start, Lead.created_at < end,
+                   Lead.attribution_data.has_key("campaign_id"))  # noqa: W601
+        )).all()
+        patient_ids = {row[1] for row in leads if row[1] is not None}
+        if not patient_ids:
+            return CampaignJourney(leads, [], [])
+        appointments = (await self.session.execute(
+            select(Appointment.id, Appointment.patient_id, Appointment.starts_at,
+                   Appointment.has_reception, Appointment.status)
+            .where(Appointment.tenant_id == tenant_id,
+                   Appointment.patient_id.in_(patient_ids),
+                   Appointment.starts_at >= start, Appointment.starts_at < end)
+        )).all()
+        lead_ids = {row[0] for row in leads}
+        payments = (await self.session.execute(
+            select(AttributionFact.lead_id, RevenueFact.id, RevenueFact.patient_id,
+                   RevenueFact.occurred_at, RevenueFact.amount, RevenueFact.currency)
+            .join(RevenueFact, RevenueFact.id == AttributionFact.revenue_fact_id)
+            .where(AttributionFact.tenant_id == tenant_id,
+                   AttributionFact.lead_id.in_(lead_ids),
+                   RevenueFact.tenant_id == tenant_id,
+                   RevenueFact.recognition_type == "payment",
+                   RevenueFact.occurred_at >= start,
+                   RevenueFact.occurred_at < end)
+        )).all()
+        return CampaignJourney(leads, appointments, payments)
 
     async def upsert_meta_account(
         self, tenant_id: UUID, data: MetaAccountData, attempted_at: datetime
