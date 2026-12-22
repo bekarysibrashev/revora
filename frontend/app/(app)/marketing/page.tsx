@@ -11,7 +11,6 @@ import {
   DateFilters,
   Metric,
   PageHeader,
-  money,
   queryString,
   useFilters,
 } from "@/shared/ui";
@@ -20,10 +19,13 @@ type Overview = {
   total_spend: string;
   total_attributed_revenue: string;
   roas: string | null;
+  currency: string | null;
   sources: {
     source: string;
     spend: string;
+    spend_currency: string | null;
     attributed_revenue: string;
+    revenue_currency: string | null;
     roas: string | null;
   }[];
   data_as_of: string | null;
@@ -37,6 +39,32 @@ type MetaStatus = {
     currency: string;
     timezone_name: string;
     last_error: string | null;
+  }[];
+};
+
+type MetaFunnel = {
+  definition: string;
+  campaigns: {
+    account_external_id: string;
+    campaign_external_id: string;
+    campaign_name: string;
+    spend: string;
+    spend_currency: string;
+    meta_leads: number;
+    matched_leads: number;
+    booked_leads: number;
+    visited_leads: number;
+    paid_leads: number;
+    confirmed_revenue: string | null;
+    revenue_currency: string | null;
+    cpl: string | null;
+    cost_per_booking: string | null;
+    cac: string | null;
+    lead_to_booking: string | null;
+    booking_to_visit: string | null;
+    visit_to_payment: string | null;
+    romi: string | null;
+    data_gap: string | null;
   }[];
 };
 
@@ -207,6 +235,20 @@ export default function MarketingPage() {
       api<MetaOverview>(`/marketing/meta/overview?${metaQuery.toString()}`),
     refetchInterval: 300_000,
   });
+  const funnel = useQuery({
+    queryKey: ["meta-funnel", metaQuery.toString()],
+    queryFn: () => api<MetaFunnel>(`/marketing/meta/funnel?${metaQuery.toString()}`),
+    refetchInterval: 300_000,
+  });
+  const funnelActions = (funnel.data?.campaigns || []).flatMap((item) => {
+    if (item.matched_leads === 0 || item.matched_leads < item.meta_leads)
+      return [`${item.campaign_name}: Meta показывает ${item.meta_leads} лидов, CRM связывает ${item.matched_leads}. Проверьте метки и загрузку обращений.`];
+    if (item.matched_leads >= 3 && item.booked_leads === 0) return [`${item.campaign_name}: ${item.matched_leads} обращений без записи. Проверьте обработку лидов.`];
+    if (item.booked_leads >= 3 && item.visited_leads === 0) return [`${item.campaign_name}: ${item.booked_leads} записей без визита. Проверьте подтверждения и неявки.`];
+    if (item.visited_leads > 0 && item.paid_leads === 0) return [`${item.campaign_name}: ${item.visited_leads} пациентов посетили клинику без подтверждённой оплаты. Проверьте статусы оплат в 1С.`];
+    if (item.data_gap) return [`${item.campaign_name}: ${item.data_gap}. Проверьте исходные данные.`];
+    return [];
+  }).slice(0, 3);
 
   function chooseMetaAccount(value: string) {
     const params = new URLSearchParams(search.toString());
@@ -330,7 +372,7 @@ export default function MarketingPage() {
                 ))}
                 {!meta.data.recommendations.length && <p className="empty">Пока недостаточно результатов для рекомендации.</p>}
               </div>
-              <p className="advisor-note">Важно: пока нет связки с 1С, Revora оптимизирует рекламные диалоги и лиды, а не фактически оплаченные лечения. После интеграции добавим реальную выручку и ROMI.</p>
+              <p className="advisor-note">Предложения выше основаны на результатах Meta. Подтверждённые визиты и оплаты из 1С показаны отдельно ниже; изменение бюджета требует решения владельца.</p>
             </section>
             {!!meta.data.alerts.length && (
               <section className="insights">
@@ -466,17 +508,57 @@ export default function MarketingPage() {
         )}
       </DataState>
 
+      <DataState loading={funnel.isLoading} error={funnel.error}>
+        {funnel.data && (
+          <section className="panel">
+            <div className="panel-head"><div><h2>От рекламы до оплаты</h2><p>{funnel.data.definition}</p></div></div>
+            {funnel.data.campaigns.length ? (
+              <>
+                <ResponsiveContainer width="100%" height={Math.max(220, Math.min(480, funnel.data.campaigns.length * 48 + 70))}>
+                  <BarChart data={funnel.data.campaigns.slice(0, 8)} layout="vertical" margin={{ left: 20, right: 25 }}>
+                    <CartesianGrid strokeDasharray="3 3" horizontal={false} />
+                    <XAxis type="number" allowDecimals={false} />
+                    <YAxis type="category" dataKey="campaign_name" width={180} tick={{ fontSize: 11 }} />
+                    <Tooltip />
+                    <Bar dataKey="matched_leads" name="Обращения" fill="#B9D7C8" />
+                    <Bar dataKey="booked_leads" name="Записи" fill="#7EAA95" />
+                    <Bar dataKey="visited_leads" name="Визиты" fill="#4F9278" />
+                    <Bar dataKey="paid_leads" name="Оплаты" fill="#2F725B" />
+                  </BarChart>
+                </ResponsiveContainer>
+                <div className="table-wrap">
+                  <table><thead><tr><th>Кампания</th><th>Расход</th><th>Лиды Meta / CRM</th><th>Записи</th><th>Визиты</th><th>Оплаты</th><th>Доход 1С</th><th>CPL / запись / CAC</th><th>Конверсия: запись / визит / оплата</th><th>ROMI</th><th>Покрытие</th></tr></thead>
+                    <tbody>{funnel.data.campaigns.map((item) => <tr key={`${item.account_external_id}:${item.campaign_external_id}`}>
+                      <td><strong>{item.campaign_name}</strong></td>
+                      <td>{currency(item.spend, item.spend_currency)}</td>
+                      <td>{item.meta_leads} / {item.matched_leads}</td>
+                      <td>{item.booked_leads}</td><td>{item.visited_leads}</td><td>{item.paid_leads}</td>
+                      <td>{item.revenue_currency && item.confirmed_revenue !== null ? currency(item.confirmed_revenue, item.revenue_currency) : "—"}</td>
+                      <td>{item.cpl ? currency(item.cpl, item.spend_currency) : "—"} / {item.cost_per_booking ? currency(item.cost_per_booking, item.spend_currency) : "—"} / {item.cac ? currency(item.cac, item.spend_currency) : "—"}</td>
+                      <td>{[item.lead_to_booking, item.booking_to_visit, item.visit_to_payment].map(value => value === null ? "—" : `${(Number(value) * 100).toFixed(0)}%`).join(" / ")}</td>
+                      <td>{item.romi ? `${(Number(item.romi) * 100).toFixed(0)}%` : "—"}</td>
+                      <td>{item.data_gap || "Связь подтверждена"}</td>
+                    </tr>)}</tbody>
+                  </table>
+                </div>
+                {!!funnelActions.length && <div className="insights"><h3>Следующие действия</h3>{funnelActions.map((action) => <p key={action}>{action}</p>)}</div>}
+              </>
+            ) : <p className="empty">За выбранный период нет кампаний с расходами.</p>}
+          </section>
+        )}
+      </DataState>
+
       <DataState loading={overview.isLoading} error={overview.error}>
         {overview.data && (
           <>
             <section className="metric-grid three">
               <Metric
                 label="Прочие рекламные расходы"
-                value={money(overview.data.total_spend)}
+                value={overview.data.currency ? currency(overview.data.total_spend, overview.data.currency) : "—"}
               />
               <Metric
                 label="Связанная выручка"
-                value={money(overview.data.total_attributed_revenue)}
+                value={overview.data.currency ? currency(overview.data.total_attributed_revenue, overview.data.currency) : "—"}
               />
               <Metric
                 label="ROAS"
@@ -506,8 +588,8 @@ export default function MarketingPage() {
                         <td>
                           <strong>{source.source}</strong>
                         </td>
-                        <td>{money(source.spend)}</td>
-                        <td>{money(source.attributed_revenue)}</td>
+                        <td>{source.spend_currency ? currency(source.spend, source.spend_currency) : "—"}</td>
+                        <td>{source.revenue_currency ? currency(source.attributed_revenue, source.revenue_currency) : "—"}</td>
                         <td>
                           {source.roas
                             ? `${Number(source.roas).toFixed(2)}×`
