@@ -106,6 +106,8 @@ class EvidenceResponse(BaseModel):
 class CallAnalysisResponse(BaseModel):
     id: UUID
     call_id: UUID
+    # Relative to the API v1 prefix; remains valid when the recording expires.
+    source_call_path: str
     status: str
     result: str | None
     # None — «оценка не поставлена», причина в score_reason. Клиент обязан

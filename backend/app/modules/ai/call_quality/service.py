@@ -369,6 +369,7 @@ class CallQualityService:
         return CallAnalysisResponse(
             id=item.id,
             call_id=item.call_id,
+            source_call_path=f"/call-quality/calls/{item.call_id}/analysis",
             status=item.status,
             result=item.result,
             score=item.score,
