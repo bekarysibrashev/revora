@@ -54,6 +54,7 @@ class TaskItem(BaseModel):
     contact_result: str | None
     last_contact_at: datetime | None
     phone_masked: str | None = None
+    phone_e164: str | None = None
     whatsapp_conversation_id: UUID | None = None
     patient_reply: str | None = None
 
@@ -135,6 +136,7 @@ async def list_tasks(session: AsyncSession, user: User) -> TaskList:
     call_ids = [case.entity_id for case in cases if case.entity_type == "call" and case.entity_id]
     whatsapp_ids = [case.entity_id for case in cases if case.entity_type == "whatsapp_message" and case.entity_id]
     patients = {}
+    patient_phones: dict[UUID, str] = {}
     source_hashes: dict[UUID, str] = {}
     source_calls: dict[UUID, Call] = {}
     source_messages: dict[UUID, WhatsAppMessage] = {}
@@ -150,10 +152,12 @@ async def list_tasks(session: AsyncSession, user: User) -> TaskList:
         thresholds = {row.id: (row.starts_at, row.updated_at) for row in rows}
         key = get_settings().patient_data_key.get_secret_value()
         for row in rows:
-            if row.phone_hash and row.phone_e164_encrypted and key:
+            if row.phone_e164_encrypted and key:
                 try:
                     phone = decrypt_sensitive_text(row.phone_e164_encrypted, key, setting_name="PATIENT_DATA_KEY")
-                    phone_variants[row.phone_hash] = phone_hash_candidates(phone)
+                    patient_phones[row.id] = phone
+                    if row.phone_hash:
+                        phone_variants[row.phone_hash] = phone_hash_candidates(phone)
                 except (SensitiveDataProtectionError, ValueError):
                     pass
     if lead_ids:
@@ -272,6 +276,7 @@ async def list_tasks(session: AsyncSession, user: User) -> TaskList:
             contact_channel=task.contact_channel, contact_result=task.contact_result,
             last_contact_at=task.last_contact_at,
             phone_masked=(call.phone_masked if call else None) or (source_calls[case.entity_id].phone_masked if case.entity_id in source_calls else None) or (conversation.contact_masked if conversation else None),
+            phone_e164=patient_phones.get(case.entity_id),
             whatsapp_conversation_id=conversation.id if conversation else None,
             patient_reply=reply_text))
     output.sort(key=lambda item: (item.status in {"booked", "recovered", "dismissed"}, item.priority != "critical", item.due_at))
