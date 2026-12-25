@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict
 
 class MarketingSourcePerformance(BaseModel):
     source: str
+    spend_currency: str | None = None
+    revenue_currency: str | None = None
     spend: Decimal
     attributed_revenue: Decimal
     roas: Decimal | None
@@ -17,11 +19,52 @@ class MarketingOverviewResponse(BaseModel):
     total_attributed_revenue: Decimal
     roas: Decimal | None
     romi: Decimal | None = None
+    currency: str | None = None
     sources: list[MarketingSourcePerformance]
     date_from: date
     date_to: date
     branch_id: UUID | None
     data_as_of: datetime | None
+
+
+class MetaCampaignFunnel(BaseModel):
+    account_external_id: str
+    campaign_external_id: str
+    campaign_name: str
+    sample_lead_ids: list[UUID]
+    spend: Decimal
+    spend_currency: str
+    meta_leads: int
+    matched_leads: int
+    booked_leads: int
+    visited_leads: int
+    paid_leads: int
+    linked_patient_payment: Decimal | None
+    revenue_currency: str | None
+    cpl: Decimal | None
+    cost_per_booking: Decimal | None
+    cac: Decimal | None
+    lead_to_booking: Decimal | None
+    booking_to_visit: Decimal | None
+    visit_to_payment: Decimal | None
+    romi: Decimal | None
+    campaign_effect_status: str = "unknown_without_experiment"
+    data_gap: str | None
+
+
+class MetaFunnelResponse(BaseModel):
+    date_from: date
+    date_to: date
+    campaigns: list[MetaCampaignFunnel]
+    definition: str = (
+        "Лиды созданы в периоде; записи, визиты и оплаты произошли в периоде "
+        "после лида. Доход учитывается только после подтверждённого визита "
+        "и оплаты 1С. ROMI рассчитан по выручке, без себестоимости лечения."
+    )
+    id_contract: str = (
+        "campaign_external_id = Meta campaign_id; sample_lead_ids = leads.id. "
+        "Задачи продаж имеют отдельный task.id."
+    )
 
 
 class MetaAdsAccountResponse(BaseModel):
