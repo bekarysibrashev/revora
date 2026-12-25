@@ -4,6 +4,7 @@ import {useEffect, useRef, useState} from "react";
 import {useQuery, useMutation, useInfiniteQuery} from "@tanstack/react-query";
 import {api, apiBinary} from "@/shared/api-client";
 import "./clinic-reports.css";
+import {ClinicAgentStatus, connectionLabel, connectionTone, lastHeartbeat} from "./clinic-agent-status";
 
 type Check = {id:string; label:string; group?:string; status:string; explanation?:string; quote?:string};
 type Report = {score:number|null; summary?:string; intent?:string; outcome?:string; next_step?:string; checks?:Check[]; manager_findings?:Array<{title:string; fact:string; action:string; quote?:string}>};
@@ -33,11 +34,11 @@ export default function ClinicReports(){
     queryFn:({pageParam})=>api<{items:Call[];has_more:boolean}>(`/iaz/reports?offset=${pageParam}&limit=100`),
     getNextPageParam:(page,all)=>page.has_more?all.reduce((count,item)=>count+item.items.length,0):undefined,
     refetchInterval:30000});
-  const connection=useQuery({queryKey:["clinic-connection"],queryFn:()=>api<{agents:Array<{version:string|null;state:string;last_error:string|null}>}>("/iaz/status"),refetchInterval:30000});
+  const connection=useQuery({queryKey:["clinic-connection"],queryFn:()=>api<ClinicAgentStatus>("/iaz/status"),refetchInterval:30000});
   const openReport=useMutation({mutationFn:(id:string)=>api<Call>(`/iaz/reports/${encodeURIComponent(id)}`),onSuccess:call=>{setSelected(call);setVariant("A")}});
   const token=useMutation({mutationFn:()=>api<{secret:string}>("/iaz/tokens",{method:"POST",body:JSON.stringify({name:"SAN DENTAL сервер"})}),onSuccess:data=>setSecret(data.secret)});
   const report=selected?.result?.comparison ? selected.result.comparison.variants?.[variant] : selected?.result;
-  const syncAgent=connection.data?.agents.find(agent=>agent.version==='report-sync-1');
+  const syncAgent=connection.data?.agents.find(agent=>agent.state==="online")??connection.data?.agents[0];
   const items=reports.data?.pages.flatMap(page=>page.items)||[];
   const resultOf=(call:Call)=>call.result?.comparison?.variants?.A||call.result;
   const filtered=items.filter(call=>{
@@ -50,7 +51,19 @@ export default function ClinicReports(){
     {secret&&<section className="clinic-reports-notice"><strong>Токен подключения</strong><p>Скопируйте токен сейчас. Он показывается один раз.</p><input readOnly value={secret} aria-label="Токен подключения"/><button onClick={()=>navigator.clipboard.writeText(secret)}>Копировать</button><button onClick={()=>setSecret("")}>Закрыть</button></section>}
     {token.isError&&<p role="alert">Не удалось создать токен. Доступен владельцу и управляющему.</p>}
     {openReport.isError&&<p role="alert">Не удалось открыть отчёт. Попробуйте ещё раз.</p>}
-    {!selected&&<p className="clinic-connection">Компьютер клиники: {connection.isError?"не удалось проверить":!connection.data?"проверяем…":syncAgent?.state!=="online"?"нет связи":syncAgent.last_error?syncAgent.last_error:"подключён"}</p>}
+    {!selected&&<section className="clinic-agent-panel" aria-label="Статус компьютера клиники">
+      <div className="clinic-agent-heading"><div><h2>Компьютер клиники</h2><p>Фоновый агент получает звонки и возвращает результаты аналитики в Revora.</p></div><span className={`clinic-agent-status ${connectionTone(connection.data)}`}>{connectionLabel(connection.data, connection.isError)}</span></div>
+      <div className="clinic-agent-grid">
+        <div><small>Последняя проверка связи</small><strong>{lastHeartbeat(connection.data)}</strong></div>
+        <div><small>В очереди</small><strong>{connection.data ? connection.data.queued + connection.data.claimed : "—"}</strong></div>
+        <div><small>Обработано сегодня</small><strong>{connection.data?.done_today ?? "—"}</strong></div>
+        <div><small>Ошибок сегодня</small><strong>{connection.data?.failed_today ?? "—"}</strong></div>
+      </div>
+      {connection.data?.oldest_queued_minutes != null && <p className="clinic-agent-note">Самый старый звонок ждёт {connection.data.oldest_queued_minutes} мин.</p>}
+      {syncAgent?.last_error && <p className="clinic-agent-error" role="alert">Агент сообщил об ошибке обработки. Нажмите «Проверить связь»; если ошибка повторится, обратитесь к администратору.</p>}
+      {(!connection.data || connection.data.overall !== "online") && <p className="clinic-agent-help">Оставьте компьютер клиники включённым и проверьте, что агент запущен. Новые звонки появятся после восстановления связи.</p>}
+      <button className="clinic-agent-retry" onClick={()=>connection.refetch()} disabled={connection.isFetching}>{connection.isFetching?"Проверяем…":"Проверить связь"}</button>
+    </section>}
     {reports.isError&&<p role="alert">Не удалось получить отчёты. Проверьте подключение и права доступа.</p>}
     {reports.isLoading&&<p>Загружаем звонки…</p>}
     {!selected&&reports.data&&<><div className="clinic-filters">{[["","Все звонки"],["нужен повторный контакт","Нужен повторный контакт"],["вопрос не решён","Вопрос не решён"],["договорённость","Есть договорённость"]].map(([value,label])=><button key={value} className={outcome===value?"active":""} onClick={()=>setOutcome(value)}>{label}<strong>{value?items.filter(call=>resultOf(call)?.outcome===value).length:items.length}</strong></button>)}</div><input className="clinic-search" aria-label="Поиск звонков" placeholder="Найти по теме, названию или сотруднику" value={search} onChange={event=>setSearch(event.target.value)}/><section className="clinic-reports-table"><div className="clinic-reports-table-head"><span>Звонок</span><span>Сотрудник</span><span>Оценка</span></div>{filtered.length===0?<p className="clinic-reports-empty">{items.length?"Подходящих звонков нет.":"Отчёты появятся после подключения компьютера клиники."}</p>:filtered.map(call=><button className="clinic-report-row" key={call.id} onClick={()=>openReport.mutate(call.id)}><span><strong>{resultOf(call)?.intent||call.title}</strong><small>{new Date(call.created_at).toLocaleString("ru-RU")} · {Math.round(call.seconds/60)} мин</small></span><span>{call.operator||"Не указан"}</span><span>{call.result?.comparison?.variants?.B?.score??call.result?.score??"—"}</span></button>)}</section>{reports.hasNextPage&&<div className="clinic-load-more"><p>Фильтры учитывают загруженные звонки: {items.length}.</p><button onClick={()=>reports.fetchNextPage()} disabled={reports.isFetchingNextPage}>{reports.isFetchingNextPage?"Загружаем…":"Показать ещё звонки"}</button></div>}</>}

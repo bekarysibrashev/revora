@@ -60,9 +60,9 @@ const outcomeLabel = (value: string | null) => ({ Success: "Состоялся",
 const analysisLabel = (value: string | null) => ({ pending: "Ожидает", queued: "В очереди", retrying: "Повторная попытка", waiting_for_recording: "Ждёт запись", processing: "Анализируется", ready: "Готов", needs_review: "Нужна проверка", skipped_short: "Не длиннее 10 сек.", failed: "Ошибка" }[value || ""] || "Правила не заданы");
 const durationLabel = (seconds: number | null) => seconds == null ? "—" : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
-// The Live backend exposes call-quality routes. ClinicReports targets the
-// retired IAZ integration and would show 404s against the current backend.
-export default function AiPage() { return <LegacyCallControlPage />; }
+// The clinic computer runs ISSAI locally and uploads completed reports through
+// the IAZ contract. Control Calls must show that report journal directly.
+export default function AiPage() { return <ClinicReports />; }
 
 function LegacyCallControlPage() {
   const client = useQueryClient();
