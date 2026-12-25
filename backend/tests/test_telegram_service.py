@@ -150,13 +150,18 @@ async def test_saved_task_can_be_read_back_with_status() -> None:
     saved = await TelegramService(repository).create_task(
         manager,
         TaskCreateRequest(employee_id=employee.id, title="Маркетинговая гипотеза",
-                          description="Проверить кампанию", due_at=now + timedelta(hours=2)),
+                          description="Проверить campaign_external_id=cmp-42; доказательство: сверка Lead.id и оплаты 1С",
+                          due_at=now + timedelta(hours=2)),
     )
     repository.tasks = [saved]
     listed = await TelegramService(repository).list_tasks(manager)
     assert listed.total == 1
     assert listed.items[0].id == saved.id
     assert listed.items[0].status == TelegramTaskStatus.PENDING
+    assert listed.items[0].employee_id == employee.id
+    assert "campaign_external_id=cmp-42" in listed.items[0].description
+    assert "доказательство" in listed.items[0].description
+    assert listed.items[0].due_at == saved.due_at
 
 
 def test_task_deadline_must_include_timezone() -> None:
