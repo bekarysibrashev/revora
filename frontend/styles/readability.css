@@ -73,3 +73,35 @@ body .dept-detail pre { background: #f1f4f9; color: #36445c; font-size: 13px; }
   body .dept-detail { padding: 18px; }
   body .dept-finding { padding: 16px; }
 }
+
+.marketing-workspace .panel-head { display:flex; justify-content:space-between; align-items:end; gap:16px; }
+.marketing-workspace .panel-head label { display:grid; gap:5px; font-size:12px; color:var(--muted); }
+.marketing-workspace select { min-width:220px; max-width:320px; padding:9px 12px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--ink); }
+.marketing-work-grid { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(260px,1fr); gap:16px; margin-top:20px; }
+.marketing-work-chart,.marketing-work-quality { border:1px solid var(--line); border-radius:12px; padding:16px; background:#fff; min-width:0; }
+.marketing-work-chart h3,.marketing-work-quality h3,.marketing-work-tasks h3 { margin:0 0 10px; font-size:16px; }
+.marketing-work-ratios { display:flex; flex-wrap:wrap; gap:8px; }
+.marketing-work-ratios span { background:var(--brand-soft); border-radius:7px; padding:7px 10px; font-size:12px; font-weight:700; }
+.marketing-work-quality p { margin:0 0 10px; line-height:1.5; }
+.marketing-work-quality small { display:block; color:var(--muted); margin:5px 0; }
+.marketing-source-row { display:flex; justify-content:space-between; gap:10px; border-top:1px solid var(--line); padding:8px 0; font-size:12px; }
+.marketing-source-row strong { text-align:right; }
+.marketing-work-quality details { margin-top:10px; font-size:12px; color:var(--muted); }
+.marketing-work-quality summary { cursor:pointer; color:var(--brand); font-weight:700; }
+.marketing-work-tasks { margin-top:24px; }
+.marketing-work-tasks>div:first-child p { margin:0 0 14px; color:var(--muted); font-size:13px; }
+.marketing-task-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.marketing-task-card { border:1px solid var(--line); border-radius:12px; padding:16px; background:#fff; min-width:0; }
+.marketing-task-head { display:flex; justify-content:space-between; gap:8px; font-size:11px; color:var(--brand); font-weight:700; }
+.marketing-task-card h4 { margin:12px 0; font-size:16px; }
+.marketing-task-card dl { display:grid; gap:4px; margin:0; }
+.marketing-task-card dt { margin-top:7px; color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.04em; }
+.marketing-task-card dd { margin:0; font-size:12px; line-height:1.45; overflow-wrap:anywhere; }
+.marketing-task-save { display:flex; align-items:end; gap:12px; flex-wrap:wrap; margin-top:14px; padding:14px; border:1px dashed var(--line); border-radius:10px; }
+.marketing-task-save label { display:grid; gap:5px; font-size:12px; color:var(--muted); }
+.marketing-task-save select { min-width:220px; padding:9px 12px; border:1px solid var(--line); border-radius:8px; background:#fff; }
+.marketing-task-save button { padding:10px 14px; border:0; border-radius:8px; background:var(--brand); color:#fff; font-weight:700; }
+.marketing-task-save button:disabled { opacity:.5; cursor:not-allowed; }
+.error-text { color:var(--bad); }
+@media(max-width:1100px) { .marketing-task-grid { grid-template-columns:1fr 1fr; } }
+@media(max-width:760px) { .marketing-workspace .panel-head { align-items:stretch; flex-direction:column; } .marketing-workspace select { max-width:none; width:100%; } .marketing-work-grid,.marketing-task-grid { grid-template-columns:1fr; } }
