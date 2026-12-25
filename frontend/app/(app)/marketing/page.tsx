@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
@@ -58,7 +58,7 @@ type MetaFunnel = {
     booked_leads: number;
     visited_leads: number;
     paid_leads: number;
-    confirmed_revenue: string | null;
+    linked_patient_payment: string | null;
     revenue_currency: string | null;
     cpl: string | null;
     cost_per_booking: string | null;
@@ -67,6 +67,7 @@ type MetaFunnel = {
     booking_to_visit: string | null;
     visit_to_payment: string | null;
     romi: string | null;
+    campaign_effect_status: string;
     data_gap: string | null;
   }[];
 };
@@ -74,6 +75,10 @@ type MetaFunnel = {
 type DataQuality = {
   datasets: { key: string; name: string; record_count: number; status: string; latest_at: string | null }[];
 };
+
+type TelegramEmployee = { id: string; display_name: string; is_active: boolean };
+type TelegramTask = { id: string; title: string; status: "pending" | "accepted" | "completed" | "cancelled"; completion_note: string | null };
+type TelegramTasks = { items: TelegramTask[]; total: number };
 
 type MarketingTaskCard = {
   title: string;
@@ -276,6 +281,7 @@ export default function MarketingPage() {
   if (selectedAccount) metaQuery.set("account_id", selectedAccount);
   const [showStopped, setShowStopped] = useState(false);
   const [selectedCampaignId, setSelectedCampaignId] = useState("");
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState("");
   const overview = useQuery({
     queryKey: ["marketing", query],
     queryFn: () => api<Overview>(`/marketing/overview?${query}`),
@@ -301,9 +307,31 @@ export default function MarketingPage() {
     queryFn: () => api<DataQuality>(`/analytics/quality?${query}`),
     refetchInterval: 300_000,
   });
+  const employees = useQuery({
+    queryKey: ["marketing-task-employees"],
+    queryFn: () => api<{ items: TelegramEmployee[] }>("/telegram/employees"),
+  });
+  const telegramTasks = useQuery({
+    queryKey: ["marketing-tasks"],
+    queryFn: () => api<TelegramTasks>("/telegram/tasks"),
+    refetchInterval: 30_000,
+  });
+  const createTask = useMutation({
+    mutationFn: (input: { employee_id: string; title: string; description: string; due_at: string }) =>
+      api<TelegramTask>("/telegram/tasks", { method: "POST", body: JSON.stringify(input) }),
+    onSuccess: () => telegramTasks.refetch(),
+  });
   const focusedCampaign = funnel.data?.campaigns.find((item) => item.campaign_external_id === selectedCampaignId)
     || funnel.data?.campaigns[0];
   const taskCards = focusedCampaign ? campaignTasks(focusedCampaign) : [];
+  const activeEmployees = employees.data?.items.filter((item) => item.is_active) || [];
+  const taskForCard = (title: string) => telegramTasks.data?.items.find((item) => item.title === title);
+  const taskState = (task: TelegramTask | undefined) => {
+    if (!task) return "предложено";
+    if (task.status === "completed" && task.completion_note?.toLowerCase().includes("verified")) return "проверено";
+    if (task.status === "completed") return "выполнено";
+    return "назначено";
+  };
   const funnelStages = focusedCampaign ? [
     { stage: "Обращения CRM", count: focusedCampaign.matched_leads },
     { stage: "Записи", count: focusedCampaign.booked_leads },
@@ -523,13 +551,7 @@ export default function MarketingPage() {
                             <small> · {campaign.attributed_leads} пациентов</small>
                           )}
                         </td>
-                        <td>
-                          {campaign.roas
-                            ? `${Number(campaign.roas).toFixed(2)}× / ${(
-                                Number(campaign.romi || 0) * 100
-                              ).toFixed(0)}%`
-                            : "—"}
-                        </td>
+                        <td>Эффект кампании не доказан</td>
                         <td><span className={`campaign-status ${campaign.effective_status.toLowerCase()}`}>{campaign.effective_status==="ACTIVE"?"Активна":campaign.effective_status==="UNKNOWN"?"Статус не получен":"Остановлена"}</span></td><td>{campaign.account_name}</td>
                         <td>{currency(campaign.spend, campaign.currency)}</td>
                         <td>{campaign.leads.toLocaleString("ru-RU")}</td>
@@ -586,7 +608,7 @@ export default function MarketingPage() {
                   <Metric label="Расход Meta" value={currency(focusedCampaign.spend, focusedCampaign.spend_currency)} />
                   <Metric label="Лиды Meta / CRM" value={`${focusedCampaign.meta_leads} / ${focusedCampaign.matched_leads}`} />
                   <Metric label="Визиты / оплаты" value={`${focusedCampaign.visited_leads} / ${focusedCampaign.paid_leads}`} />
-                  <Metric label="Оплата 1С" value={focusedCampaign.revenue_currency && focusedCampaign.confirmed_revenue !== null ? currency(focusedCampaign.confirmed_revenue, focusedCampaign.revenue_currency) : "—"} />
+                  <Metric label="Связанная оплата пациента 1С" value={focusedCampaign.revenue_currency && focusedCampaign.linked_patient_payment !== null ? currency(focusedCampaign.linked_patient_payment, focusedCampaign.revenue_currency) : "—"} />
                 </div>
                 <div className="marketing-work-grid">
                   <div className="marketing-work-chart">
@@ -603,28 +625,41 @@ export default function MarketingPage() {
                     <div className="marketing-work-ratios">
                       <span>CPL {focusedCampaign.cpl ? currency(focusedCampaign.cpl, focusedCampaign.spend_currency) : "—"}</span>
                       <span>CAC {focusedCampaign.cac ? currency(focusedCampaign.cac, focusedCampaign.spend_currency) : "—"}</span>
-                      <span>ROMI {focusedCampaign.romi === null ? "—" : `${(Number(focusedCampaign.romi) * 100).toFixed(0)}%`}</span>
+                      <span>Эффект кампании: не доказан</span>
                     </div>
                   </div>
                   <div className="marketing-work-quality">
                     <h3>Качество данных</h3>
-                    <p>{focusedCampaign.data_gap || "Для связанных лидов есть подтверждённые события. Проверьте выборку ID перед выводом об эффекте."}</p>
+                    <p>{focusedCampaign.data_gap || "Оплата связана с пациентом по правилу сопоставления. Причинный эффект кампании не доказан без прямого ключа или эксперимента."}</p>
                     <small>Meta: {metaStatus.data?.accounts.find((account) => account.external_account_id === focusedCampaign.account_external_id)?.last_synced_at ? new Date(metaStatus.data.accounts.find((account) => account.external_account_id === focusedCampaign.account_external_id)!.last_synced_at!).toLocaleString("ru-RU") : "дата синхронизации неизвестна"}</small>
                     {quality.isLoading && <small>Проверяем источники 1С…</small>}
                     {quality.error && <small>Статус источников 1С недоступен.</small>}
                     {quality.data?.datasets.filter((source) => ["leads", "appointments", "revenue", "attribution"].includes(source.key)).map((source) =>
                       <div className="marketing-source-row" key={source.key}><span>{source.name}</span><strong>{source.record_count} · {source.status}</strong></div>
                     )}
-                    <details><summary>Правила расчёта и ID</summary><p>{funnel.data.definition}</p><p>{funnel.data.id_contract}</p></details>
+                    <details><summary>Правила расчёта и ID</summary><p>{funnel.data.definition}</p><p>{funnel.data.id_contract}</p><p>Связанная оплата пациента не считается ROMI и не подтверждает эффект рекламы.</p></details>
                   </div>
                 </div>
                 <div className="marketing-work-tasks">
-                  <div><h3>Три следующих решения</h3><p>Карточки предлагаются к назначению. Гипотезы не считаются результатом.</p></div>
-                  <div className="marketing-task-grid">{taskCards.map((task) => <article className="marketing-task-card" key={task.title}>
-                    <div className="marketing-task-head"><span>{task.kind}</span><strong>{task.due}</strong></div>
+                  <div><h3>Три следующих решения</h3><p>Сохранение использует очередь Telegram-задач. Состояния: предложено → назначено → выполнено → проверено.</p></div>
+                  {!activeEmployees.length && <p className="hint">Нет активных сотрудников Telegram. Карточки остаются предложениями.</p>}
+                  <div className="marketing-task-grid">{taskCards.map((task) => {
+                    const saved = taskForCard(task.title);
+                    return <article className="marketing-task-card" key={task.title}>
+                    <div className="marketing-task-head"><span>{task.kind}</span><strong>{taskState(saved)}</strong></div>
                     <h4>{task.title}</h4>
                     <dl><dt>Цель</dt><dd>{task.goal}</dd><dt>Владелец</dt><dd>{task.owner}</dd><dt>Действие</dt><dd>{task.action}</dd><dt>Доказательство результата</dt><dd>{task.evidence}</dd><dt>Блокировка</dt><dd>{task.blocker}</dd></dl>
-                  </article>)}</div>
+                    </article>;
+                  })}</div>
+                  <div className="marketing-task-save">
+                    <label>Назначить сотрудника<select value={selectedEmployeeId} onChange={(event) => setSelectedEmployeeId(event.target.value)}><option value="">Выберите сотрудника</option>{activeEmployees.map((employee) => <option key={employee.id} value={employee.id}>{employee.display_name}</option>)}</select></label>
+                    {focusedCampaign && <button type="button" disabled={!selectedEmployeeId || createTask.isPending || !!taskForCard(taskCards[0]?.title)} onClick={() => {
+                      const card = taskCards[0];
+                      if (!card || !selectedEmployeeId) return;
+                      createTask.mutate({ employee_id: selectedEmployeeId, title: card.title, description: `${card.action}\n\nКампания: ${focusedCampaign.campaign_external_id}\nОжидаемое доказательство: ${card.evidence}\nБлокировка: ${card.blocker}`, due_at: new Date(Date.now() + 2 * 86400000).toISOString() });
+                    }}>{createTask.isPending ? "Сохраняем…" : taskForCard(taskCards[0]?.title) ? "Задача сохранена" : "Сохранить проверку как задачу"}</button>}
+                    {createTask.error && <small className="error-text">Не удалось сохранить задачу.</small>}
+                  </div>
                 </div>
               </>
             ) : <p className="empty">За выбранный период нет кампаний с расходами.</p>}
