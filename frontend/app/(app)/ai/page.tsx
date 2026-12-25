@@ -60,7 +60,9 @@ const outcomeLabel = (value: string | null) => ({ Success: "Состоялся",
 const analysisLabel = (value: string | null) => ({ pending: "Ожидает", queued: "В очереди", retrying: "Повторная попытка", waiting_for_recording: "Ждёт запись", processing: "Анализируется", ready: "Готов", needs_review: "Нужна проверка", skipped_short: "Не длиннее 10 сек.", failed: "Ошибка" }[value || ""] || "Правила не заданы");
 const durationLabel = (seconds: number | null) => seconds == null ? "—" : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
-export default function AiPage() { return <ClinicReports />; }
+// The Live backend exposes call-quality routes. ClinicReports targets the
+// retired IAZ integration and would show 404s against the current backend.
+export default function AiPage() { return <LegacyCallControlPage />; }
 
 function LegacyCallControlPage() {
   const client = useQueryClient();
