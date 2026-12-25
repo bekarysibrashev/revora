@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from io import BytesIO
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -20,7 +21,7 @@ from app.modules.ai.call_quality.merge import (
     SpeakerSegment, plain_transcript, render_dialogue, resolved_speakers,
     speaker_stats, utterances_from_segments,
 )
-from app.modules.ai.call_quality.models import CallQualityAnalysis
+from app.modules.ai.call_quality.models import CallQualityAnalysis, CallWorkerHeartbeat
 from app.modules.ai.call_quality.pipeline import CallQualityPipeline
 from app.modules.ai.call_quality.schemas import (
     CallAnalysisResponse, CallerContactListResponse, CallListResponse, CallQualityStatusResponse,
@@ -76,6 +77,11 @@ async def get_diagnostics(
         for provider in providers
     )
     worker = getattr(request.app.state, "call_worker", None)
+    heartbeat = await session.scalar(
+        select(CallWorkerHeartbeat).where(
+            CallWorkerHeartbeat.worker_name == "embedded_call_worker"
+        )
+    )
     return CallQualityDiagnosticsResponse(
         calls_received=status.calls_received,
         analyses_ready=status.analyses_ready,
@@ -89,7 +95,11 @@ async def get_diagnostics(
         provider_configured=configured,
         embedded_worker_enabled=bool(settings.embedded_call_worker),
         embedded_worker_running=bool(worker and worker.running),
-        worker_last_heartbeat_at=(worker.last_heartbeat_at if worker else None),
+        worker_last_heartbeat_at=(
+            heartbeat.last_heartbeat_at
+            if heartbeat
+            else (worker.last_heartbeat_at if worker else None)
+        ),
     )
 
 @router.get("/calls", response_model=CallListResponse)

@@ -10,6 +10,18 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base, TenantScopedMixin, TimestampMixin, UUIDPrimaryKeyMixin
 
 
+class CallWorkerHeartbeat(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Durable liveness marker for the embedded call-quality worker."""
+
+    __tablename__ = "call_worker_heartbeats"
+    __table_args__ = (UniqueConstraint("worker_name"),)
+
+    worker_name: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    state: Mapped[str] = mapped_column(String(30), nullable=False, default="running")
+    last_heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    last_error: Mapped[str | None] = mapped_column(String(500))
+
+
 class CallQualityRuleSet(UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin, Base):
     __tablename__ = "call_quality_rule_sets"
     __table_args__ = (UniqueConstraint("tenant_id", "version"),)

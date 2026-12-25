@@ -14,7 +14,7 @@ from sqlalchemy import select, text, update
 
 from app.core.config import Settings
 from app.core.database import AsyncSessionFactory
-from app.modules.ai.call_quality.models import CallQualityAnalysis
+from app.modules.ai.call_quality.models import CallQualityAnalysis, CallWorkerHeartbeat
 from app.modules.ai.call_quality.pipeline import CallQualityPipeline, RUNNABLE_STATUSES
 from app.modules.tenancy.models import Tenant
 
@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 
 
 class EmbeddedCallWorker:
+    worker_name = "embedded_call_worker"
+
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._task: asyncio.Task[None] | None = None
@@ -49,7 +51,34 @@ class EmbeddedCallWorker:
         with suppress(asyncio.CancelledError):
             await self._task
         self._task = None
+        await self._record_heartbeat("stopped")
         logger.info("Embedded call worker stopped")
+
+    async def _record_heartbeat(self, state: str = "running", error: str | None = None) -> None:
+        """Persist liveness without making worker processing depend on it."""
+        now = datetime.now(UTC)
+        try:
+            async with AsyncSessionFactory() as session:
+                heartbeat = await session.scalar(
+                    select(CallWorkerHeartbeat).where(
+                        CallWorkerHeartbeat.worker_name == self.worker_name
+                    )
+                )
+                if heartbeat is None:
+                    heartbeat = CallWorkerHeartbeat(
+                        worker_name=self.worker_name,
+                        state=state,
+                        last_heartbeat_at=now,
+                        last_error=error,
+                    )
+                    session.add(heartbeat)
+                else:
+                    heartbeat.state = state
+                    heartbeat.last_heartbeat_at = now
+                    heartbeat.last_error = error
+                await session.commit()
+        except Exception:
+            logger.warning("Unable to persist call worker heartbeat", exc_info=True)
 
     async def _loop(self) -> None:
         await asyncio.sleep(2)
@@ -65,6 +94,7 @@ class EmbeddedCallWorker:
     async def run_once(self) -> bool:
         """Process at most one analysis and return whether work was found."""
         self._last_heartbeat_at = datetime.now(UTC)
+        await self._record_heartbeat()
         async with AsyncSessionFactory() as session:
             tenant_ids = list((await session.scalars(
                 select(Tenant.id).where(Tenant.is_active.is_(True))
