@@ -41,13 +41,13 @@ def test_funnel_requires_visit_before_payment_and_deduplicates_leads():
         [campaign("campaign-a"), campaign("campaign-b")], journey
     )
     assert (first_result.matched_leads, first_result.visited_leads,
-            first_result.paid_leads, first_result.confirmed_revenue) == (2, 1, 0, 0)
+            first_result.paid_leads, first_result.linked_patient_payment) == (2, 1, 0, 0)
     assert first_result.romi is None
     assert set(first_result.sample_lead_ids) == {first, unmatched}
     assert (second_result.booked_leads, second_result.visited_leads,
-            second_result.paid_leads, second_result.confirmed_revenue) == (1, 1, 1, 300)
+            second_result.paid_leads, second_result.linked_patient_payment) == (1, 1, 1, 300)
     assert second_result.cac == 100
-    assert second_result.romi == 2
+    assert second_result.romi is None
 
 
 def test_funnel_does_not_combine_different_currencies():
@@ -61,7 +61,7 @@ def test_funnel_does_not_combine_different_currencies():
             [(lead_id, uuid4(), patient_id, day + timedelta(hours=2), Decimal("1000"), "KZT")],
         ),
     )[0]
-    assert result.confirmed_revenue == 1000
+    assert result.linked_patient_payment == 1000
     assert result.revenue_currency == "KZT"
     assert result.romi is None
     assert "Валюты" in result.data_gap
@@ -81,7 +81,7 @@ def test_funnel_does_not_sum_mixed_payment_currencies():
             ],
         ),
     )[0]
-    assert result.confirmed_revenue is None
+    assert result.linked_patient_payment is None
     assert result.revenue_currency is None
     assert result.romi is None
 

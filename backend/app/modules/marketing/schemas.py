@@ -39,7 +39,7 @@ class MetaCampaignFunnel(BaseModel):
     booked_leads: int
     visited_leads: int
     paid_leads: int
-    confirmed_revenue: Decimal | None
+    linked_patient_payment: Decimal | None
     revenue_currency: str | None
     cpl: Decimal | None
     cost_per_booking: Decimal | None
@@ -48,6 +48,7 @@ class MetaCampaignFunnel(BaseModel):
     booking_to_visit: Decimal | None
     visit_to_payment: Decimal | None
     romi: Decimal | None
+    campaign_effect_status: str = "unknown_without_experiment"
     data_gap: str | None
 
 

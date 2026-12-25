@@ -194,7 +194,7 @@ class MarketingService:
                 spend=campaign.spend, spend_currency=campaign.currency,
                 meta_leads=campaign.leads, matched_leads=len(leads),
                 booked_leads=bookings, visited_leads=visits, paid_leads=payers,
-                confirmed_revenue=revenue[campaign_id] if len(currencies[campaign_id]) <= 1 else None,
+                linked_patient_payment=revenue[campaign_id] if len(currencies[campaign_id]) <= 1 else None,
                 revenue_currency=revenue_currency,
                 cpl=campaign.spend / campaign.leads if campaign.leads else None,
                 cost_per_booking=campaign.spend / bookings if bookings else None,
@@ -202,8 +202,8 @@ class MarketingService:
                 lead_to_booking=Decimal(bookings) / len(leads) if leads else None,
                 booking_to_visit=Decimal(visits) / bookings if bookings else None,
                 visit_to_payment=Decimal(payers) / visits if visits else None,
-                romi=(revenue[campaign_id] - campaign.spend) / campaign.spend
-                if comparable and campaign.spend else None,
+                romi=None,
+                campaign_effect_status="unknown_without_experiment",
                 data_gap=gap,
             ))
         return results
