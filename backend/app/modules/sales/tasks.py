@@ -328,4 +328,10 @@ async def update_task(session: AsyncSession, user: User, task_id: UUID, payload:
     if payload.next_action:
         task.next_action = payload.next_action
     await session.flush()
+    # Commit before rebuilding the response so a subsequent GET (or page
+    # reload) observes the exact value written by this PATCH.  The request
+    # dependency commits again harmlessly, while this explicit boundary keeps
+    # the operational queue read-after-write safe for callers that refresh
+    # immediately after saving.
+    await session.commit()
     return next(item for item in (await list_tasks(session, user)).items if item.id == task_id)
