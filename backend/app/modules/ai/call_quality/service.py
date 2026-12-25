@@ -14,6 +14,7 @@ from app.modules.ai.call_quality.schemas import (
 from app.modules.auth.models import User, UserRole
 from app.modules.sales.models import Call
 from app.modules.kcell.models import KcellWebhookReceipt
+from app.modules.losses.models import LossOpportunity
 
 
 class CallQualityService:
@@ -35,6 +36,13 @@ class CallQualityService:
             .where(CallQualityAnalysis.tenant_id == user.tenant_id)
             .group_by(CallQualityAnalysis.status)
         )).all())
+        loss_cases_matched = await self.session.scalar(
+            select(func.count(func.distinct(LossOpportunity.entity_id))).where(
+                LossOpportunity.tenant_id == user.tenant_id,
+                LossOpportunity.entity_type == "call",
+                LossOpportunity.entity_id.is_not(None),
+            )
+        ) or 0
         return CallQualityStatusResponse(
             rule_set=self._response(rules) if rules else None,
             calls_received=calls_received,
@@ -44,6 +52,7 @@ class CallQualityService:
             processing=status_rows.get("processing", 0),
             needs_review=status_rows.get("needs_review", 0),
             failed=status_rows.get("failed", 0),
+            loss_cases_matched=int(loss_cases_matched),
         )
 
     async def create_rule_set(self, user: User, payload: RuleSetRequest) -> RuleSetResponse:

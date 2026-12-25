@@ -119,6 +119,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     application.state.settings = settings
+    application.state.call_worker = call_worker
     application.state.telegram_worker = telegram_worker
     application.add_middleware(RequestIdMiddleware)
     application.add_middleware(

@@ -24,6 +24,7 @@ from app.modules.ai.call_quality.models import CallQualityAnalysis
 from app.modules.ai.call_quality.pipeline import CallQualityPipeline
 from app.modules.ai.call_quality.schemas import (
     CallAnalysisResponse, CallerContactListResponse, CallListResponse, CallQualityStatusResponse,
+    CallQualityDiagnosticsResponse,
     CallLabResponse, CallLabSegment, CallLabSpeakerStat, CallLabStage,
     ManualTestResponse, OperatorPerformanceResponse,
     RuleSetRequest, RuleSetResponse,
@@ -53,6 +54,43 @@ def _call_intelligence_app_error(exc: CallIntelligenceError) -> AppError:
 @router.get("/status", response_model=CallQualityStatusResponse)
 async def get_status(user: CurrentUser, session: Session) -> CallQualityStatusResponse:
     return await CallQualityService(session).status(user)
+
+
+@router.get("/diagnostics", response_model=CallQualityDiagnosticsResponse)
+async def get_diagnostics(
+    user: CurrentUser,
+    session: Session,
+    settings: RuntimeSettings,
+    request: Request,
+) -> CallQualityDiagnosticsResponse:
+    status = await CallQualityService(session).status(user)
+    transcription_provider = settings.call_transcription_provider or settings.call_ai_provider
+    analysis_provider = settings.call_analysis_provider or settings.call_ai_provider
+    providers = {transcription_provider, analysis_provider}
+    configured = all(
+        bool(
+            settings.openai_api_key.get_secret_value()
+            if provider == "openai"
+            else settings.groq_api_key.get_secret_value()
+        )
+        for provider in providers
+    )
+    worker = getattr(request.app.state, "call_worker", None)
+    return CallQualityDiagnosticsResponse(
+        calls_received=status.calls_received,
+        analyses_ready=status.analyses_ready,
+        queued=status.queued,
+        processing=status.processing,
+        needs_review=status.needs_review,
+        failed=status.failed,
+        loss_cases_matched=status.loss_cases_matched,
+        transcription_provider=transcription_provider,
+        analysis_provider=analysis_provider,
+        provider_configured=configured,
+        embedded_worker_enabled=bool(settings.embedded_call_worker),
+        embedded_worker_running=bool(worker and worker.running),
+        worker_last_heartbeat_at=(worker.last_heartbeat_at if worker else None),
+    )
 
 @router.get("/calls", response_model=CallListResponse)
 async def list_calls(

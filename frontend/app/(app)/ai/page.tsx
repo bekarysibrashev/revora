@@ -7,7 +7,7 @@ import { DataState, Metric, PageHeader } from "@/shared/ui";
 
 type Criterion = { name: string; weight: number; description: string };
 type RuleSet = { id: string; version: number; name: string; success_definition: string; partial_success_definition: string; loss_definition: string; criteria: Criterion[]; loss_reasons: string[] };
-type Status = { rule_set: RuleSet | null; calls_received: number; analyses_ready: number; integration_status: string; queued: number; processing: number; needs_review: number; failed: number };
+type Status = { rule_set: RuleSet | null; calls_received: number; analyses_ready: number; integration_status: string; queued: number; processing: number; needs_review: number; failed: number; loss_cases_matched: number };
 type CallItem = { id: string; started_at: string; direction: string; employee: string | null; phone_masked: string | null; phone_number: string | null; duration_seconds: number | null; outcome: string | null; recording_url: string | null; analysis_status: string | null; score: number | null; result: string | null; summary: string | null; needs_review: boolean; error_code: string | null };
 type Calls = {
   items: CallItem[];
@@ -148,6 +148,7 @@ export default function AiPage() {
       <section className="metric-grid">
         <Metric label="Звонков получено" value={String(status.data?.calls_received || 0)} />
         <Metric label="ИИ проанализировал" value={String(status.data?.analyses_ready || 0)} />
+        <Metric label="Связано с Картой потерь" value={String(status.data?.loss_cases_matched || 0)} />
         <Metric label="В очереди" value={String((status.data?.queued || 0)+(status.data?.processing || 0))} note={status.data?.needs_review ? `Проверить вручную: ${status.data.needs_review}` : undefined} />
         <Metric label="Интеграция Kcell" value={status.data?.integration_status === "connected" ? "Подключена" : "Ожидает подключения"} tone={status.data?.integration_status === "connected" ? "good" : undefined} />
       </section>

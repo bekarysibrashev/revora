@@ -35,6 +35,23 @@ class CallQualityStatusResponse(BaseModel):
     processing: int = 0
     needs_review: int = 0
     failed: int = 0
+    loss_cases_matched: int = 0
+
+
+class CallQualityDiagnosticsResponse(BaseModel):
+    calls_received: int
+    analyses_ready: int
+    queued: int
+    processing: int
+    needs_review: int
+    failed: int
+    loss_cases_matched: int
+    transcription_provider: str
+    analysis_provider: str
+    provider_configured: bool
+    embedded_worker_enabled: bool
+    embedded_worker_running: bool
+    worker_last_heartbeat_at: datetime | None
 
 
 class CallListItem(BaseModel):

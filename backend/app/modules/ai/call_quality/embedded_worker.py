@@ -26,6 +26,15 @@ class EmbeddedCallWorker:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._task: asyncio.Task[None] | None = None
+        self._last_heartbeat_at: datetime | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    @property
+    def last_heartbeat_at(self) -> datetime | None:
+        return self._last_heartbeat_at
 
     def start(self) -> None:
         if not self.settings.embedded_call_worker or self._task is not None:
@@ -55,6 +64,7 @@ class EmbeddedCallWorker:
 
     async def run_once(self) -> bool:
         """Process at most one analysis and return whether work was found."""
+        self._last_heartbeat_at = datetime.now(UTC)
         async with AsyncSessionFactory() as session:
             tenant_ids = list((await session.scalars(
                 select(Tenant.id).where(Tenant.is_active.is_(True))
