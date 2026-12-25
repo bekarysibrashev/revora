@@ -52,7 +52,7 @@ class LossSignalEvidence(BaseModel):
     """A timestamped, privacy-safe fact consumed by the Loss Map."""
 
     model_config = ConfigDict(extra="forbid")
-    signal: Literal["contact", "appointment_offer", "time_acceptance", "follow_up", "intent", "objection", "do_not_contact"]
+    signal: Literal["contact", "appointment_offer", "time_acceptance", "follow_up", "intent", "objection", "do_not_contact", "loss_reason", "promise", "action_due"]
     timestamp_from: float = Field(ge=0)
     timestamp_to: float = Field(ge=0)
 
@@ -83,6 +83,14 @@ class LossMapSignals(BaseModel):
         "none",
         "unknown",
     ] = "unknown"
+    loss_reason_category: Literal[
+        "price", "schedule", "location", "doctor", "fear", "service_unavailable",
+        "chose_other_clinic", "no_longer_needed", "other", "none", "unknown",
+    ] = "unknown"
+    promise: Literal["call_back", "send_available_times", "other", "none", "unknown"] = "unknown"
+    action_owner_role: Literal["operator", "manager", "customer", "unknown"] = "unknown"
+    # Only an explicitly spoken absolute date or date-time; relative dates are unknown.
+    action_due_at: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(?::\d{2})?)?$")
     do_not_contact: bool = False
     next_action: Literal[
         "call_back",
@@ -121,6 +129,14 @@ class LossMapSignals(BaseModel):
             required_evidence.add("intent")
         if self.objection_category not in {"none", "unknown"}:
             required_evidence.add("objection")
+        if self.loss_reason_category not in {"none", "unknown"}:
+            required_evidence.add("loss_reason")
+        if self.promise not in {"none", "unknown"}:
+            required_evidence.add("promise")
+        if self.action_owner_role != "unknown":
+            required_evidence.add("promise")
+        if self.action_due_at is not None:
+            required_evidence.add("action_due")
         if required_evidence - {item.signal for item in self.evidence}:
             self.reason = "insufficient_evidence"
         if self.reason != "clear":
@@ -246,6 +262,7 @@ REPORT_SCHEMA: dict[str, Any] = {
             "required": [
                 "eligible", "contact_outcome", "appointment_status",
                 "appointment_offered", "specific_time_accepted", "follow_up_required", "customer_intent", "objection_category",
+                "loss_reason_category", "promise", "action_owner_role", "action_due_at",
                 "do_not_contact", "next_action", "reason", "confidence", "evidence",
             ],
             "properties": {
@@ -271,6 +288,20 @@ REPORT_SCHEMA: dict[str, Any] = {
                         "needs_consultation", "other", "none", "unknown",
                     ],
                 },
+                "loss_reason_category": {
+                    "type": "string", "enum": [
+                        "price", "schedule", "location", "doctor", "fear",
+                        "service_unavailable", "chose_other_clinic", "no_longer_needed",
+                        "other", "none", "unknown",
+                    ],
+                },
+                "promise": {
+                    "type": "string", "enum": ["call_back", "send_available_times", "other", "none", "unknown"],
+                },
+                "action_owner_role": {
+                    "type": "string", "enum": ["operator", "manager", "customer", "unknown"],
+                },
+                "action_due_at": {"type": ["string", "null"]},
                 "do_not_contact": {"type": "boolean"},
                 "next_action": {
                     "type": "string",
@@ -288,7 +319,7 @@ REPORT_SCHEMA: dict[str, Any] = {
                         "additionalProperties": False,
                         "required": ["signal", "timestamp_from", "timestamp_to"],
                         "properties": {
-                            "signal": {"type": "string", "enum": ["contact", "appointment_offer", "time_acceptance", "follow_up", "intent", "objection", "do_not_contact"]},
+                            "signal": {"type": "string", "enum": ["contact", "appointment_offer", "time_acceptance", "follow_up", "intent", "objection", "do_not_contact", "loss_reason", "promise", "action_due"]},
                             "timestamp_from": {"type": "number", "minimum": 0},
                             "timestamp_to": {"type": "number", "minimum": 0},
                         },
@@ -318,6 +349,7 @@ Use appointment_offered only when an offer is audible. Set specific_time_accepte
 appointment_status=accepted means the customer explicitly agreed to a date/time; it does not prove that a booking exists in 1C. Use next_action=confirm_booking_in_1c in that case.
 Set do_not_contact=true only for an explicit request not to be contacted. Never infer it from a declined offer.
 loss_map_signals contains only fixed codes, booleans, confidence and timestamps. Never put conversation text or medical data in this block.
+Set loss_reason_category and promise only from explicit speech, with matching timestamped evidence. action_owner_role is a role, never a person's name. Set action_due_at only when an absolute calendar date (and optional time) is spoken; use ISO 8601 and null for relative or uncertain dates. The analysis response call_id identifies the source call.
 Use result=unclear when audio/transcription evidence is insufficient."""
 
 
