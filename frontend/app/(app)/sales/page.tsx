@@ -21,7 +21,13 @@ export default function SalesPage() {
   const assignees = useQuery({ queryKey: ["sales-task-assignees"], queryFn: () => api<Assignee[]>("/sales/task-assignees"), enabled: tab === "tasks" });
   const change = useMutation({
     mutationFn: ({ id, due_at, next_action, assigned_user_id }: { id: string; due_at: string; next_action: string; assigned_user_id?: string }) => api<Task>(`/sales/tasks/${id}`, { method: "PATCH", body: JSON.stringify({ due_at, next_action, assigned_user_id }) }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["sales-tasks"] }),
+    onSuccess: (saved) => {
+      client.setQueryData<Tasks>(["sales-tasks"], current => current ? {
+        ...current,
+        items: current.items.map(item => item.id === saved.id ? { ...item, ...saved } : item),
+      } : current);
+      return client.invalidateQueries({ queryKey: ["sales-tasks"] });
+    },
   });
   return <>
     <PageHeader title="Продажи и записи" subtitle="Очередь возврата пациентов и результаты контактов" action={tab === "overview" ? <DateFilters /> : undefined} />
