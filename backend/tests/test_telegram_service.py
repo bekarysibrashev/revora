@@ -52,6 +52,9 @@ class FakeTelegramRepository:
             **kwargs,
         )
 
+    async def list_tasks(self, tenant_id, limit=100):
+        return list(getattr(self, "tasks", []))
+
 
 def actor(role: UserRole) -> User:
     return User(
@@ -131,6 +134,29 @@ async def test_manager_can_assign_task_to_active_employee() -> None:
 
     assert response.employee_id == employee.id
     assert response.status == TelegramTaskStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_saved_task_can_be_read_back_with_status() -> None:
+    repository = FakeTelegramRepository()
+    manager = actor(UserRole.MANAGER)
+    now = datetime.now(UTC)
+    employee = TelegramEmployee(
+        id=uuid4(), tenant_id=manager.tenant_id, branch_id=None, role=UserRole.MANAGER,
+        telegram_user_id=11, telegram_chat_id=11, username=None, full_name="Worker",
+        is_active=True, registered_at=now, last_seen_at=now, created_at=now, updated_at=now,
+    )
+    repository.employees.append(employee)
+    saved = await TelegramService(repository).create_task(
+        manager,
+        TaskCreateRequest(employee_id=employee.id, title="Маркетинговая гипотеза",
+                          description="Проверить кампанию", due_at=now + timedelta(hours=2)),
+    )
+    repository.tasks = [saved]
+    listed = await TelegramService(repository).list_tasks(manager)
+    assert listed.total == 1
+    assert listed.items[0].id == saved.id
+    assert listed.items[0].status == TelegramTaskStatus.PENDING
 
 
 def test_task_deadline_must_include_timezone() -> None:
