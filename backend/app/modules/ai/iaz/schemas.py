@@ -24,6 +24,7 @@ class IazSegment(BaseModel):
     start_ms: int = Field(ge=0)
     end_ms: int = Field(ge=0)
     text: str = Field(max_length=20_000)
+    speaker: str | None = Field(default=None, max_length=80)
 
 
 class IazResultRequest(BaseModel):
