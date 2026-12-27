@@ -35,6 +35,10 @@ class FakeSalesRepository:
     def __init__(self):
         self.scope = None
 
+    async def arrivals_by_source(self, tenant_id, date_from, date_to, branch_ids, assigned_user_id):
+        assert self.scope == (branch_ids, assigned_user_id)
+        return [{"source": "kcell", "patients": 2}]
+
     async def overview(self, tenant_id, date_from, date_to, branch_ids, assigned_user_id):
         self.scope = (branch_ids, assigned_user_id)
         return SalesTotals(
@@ -70,6 +74,7 @@ async def test_sales_manager_is_scoped_to_self_and_branch() -> None:
     )
 
     assert repository.scope == ([branch_id], user.id)
+    assert response.arrivals_by_source == [{"source": "kcell", "patients": 2}]
     assert response.lead_conversion_rate == Decimal("0.4")
     assert response.appointment_completion_rate == Decimal("0.75")
     # Task 2: transfers/funnel/inactive-patients pass through untouched --
