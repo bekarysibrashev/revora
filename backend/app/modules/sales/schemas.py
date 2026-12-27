@@ -18,6 +18,7 @@ class SalesMeta(BaseModel):
 
 
 class SalesOverviewResponse(BaseModel):
+    arrivals_by_source: list[dict[str, str | int]] = Field(default_factory=list)
     leads_total: int
     leads_new: int
     leads_won: int

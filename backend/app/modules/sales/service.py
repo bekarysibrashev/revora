@@ -57,6 +57,9 @@ class SalesService:
             else None
         )
         return SalesOverviewResponse(
+            arrivals_by_source=await self.repository.arrivals_by_source(
+                user.tenant_id, date_from, date_to, branch_ids, assigned_user_id
+            ),
             **{
                 key: value
                 for key, value in totals.__dict__.items()

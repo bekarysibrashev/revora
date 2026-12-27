@@ -78,6 +78,32 @@ class SalesRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
+    async def arrivals_by_source(self, tenant_id, date_from, date_to, branch_ids, assigned_user_id):
+        # One row per patient, regardless of how many receptions they had.
+        # The earliest linked lead is a fallback only when 1C has no source.
+        visits = select(Appointment.patient_id, func.min(Appointment.starts_at).label("first_at")).where(
+            Appointment.tenant_id == tenant_id, Appointment.has_reception.is_(True),
+            Appointment.status != "deleted", Appointment.starts_at >= self._start(date_from),
+            Appointment.starts_at < self._end(date_to),
+        )
+        if branch_ids is not None:
+            visits = visits.where(Appointment.branch_id.in_(branch_ids))
+        visits = visits.group_by(Appointment.patient_id).subquery()
+        first_source = select(Lead.source).where(
+            Lead.tenant_id == tenant_id, Lead.patient_id == Patient.id,
+            Lead.created_at <= visits.c.first_at,
+        ).order_by(Lead.created_at, Lead.id).limit(1).correlate(Patient, visits).scalar_subquery()
+        source = func.coalesce(func.nullif(Patient.lead_source, ""), first_source, "unknown")
+        statement = select(source.label("source"), func.count(Patient.id)).select_from(visits).join(
+            Patient, (Patient.id == visits.c.patient_id) & (Patient.tenant_id == tenant_id)
+        )
+        if assigned_user_id:
+            statement = statement.where(Patient.id.in_(select(Lead.patient_id).where(
+                Lead.tenant_id == tenant_id, Lead.assigned_user_id == assigned_user_id
+            )))
+        rows = (await self.session.execute(statement.group_by(source).order_by(source))).all()
+        return [{"source": name, "patients": int(count)} for name, count in rows]
+
     async def overview(
         self,
         tenant_id: UUID,
