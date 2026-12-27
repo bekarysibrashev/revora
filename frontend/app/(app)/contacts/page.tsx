@@ -47,6 +47,7 @@ export default function ContactsPage() {
   const contacts = useQuery({
     queryKey: ["new-contacts", params.toString()],
     queryFn: () => api<ContactResponse>(`/contacts/new?${params.toString()}`),
+    refetchInterval: 30000,
   });
 
   async function downloadExcel() {

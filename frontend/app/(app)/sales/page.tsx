@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/shared/api-client";
+import ContactsPage from "../contacts/page";
 import { AsOf, DataState, DateFilters, Metric, PageHeader, money, percent, queryString, useFilters } from "@/shared/ui";
 
 type Sales = { leads_total: number; leads_new: number; leads_won: number; leads_lost: number; lead_conversion_rate: string; appointments_total: number; appointments_completed: number; appointments_cancelled: number; appointments_no_show: number; appointment_completion_rate: string; paid_revenue: string; meta: { data_as_of: string | null } };
@@ -11,12 +12,13 @@ type Tasks = { items: Task[]; overdue: number; due_today: number };
 type Assignee = { id: string; name: string };
 
 export default function SalesPage() {
-  const [tab, setTab] = useState<"overview" | "tasks">("tasks");
+  const [tab, setTab] = useState<"overview" | "tasks" | "inquiries">("overview");
   const [taskFilter, setTaskFilter] = useState<"today" | "overdue" | "all">("today");
   const { filters } = useFilters();
   const q = queryString(filters);
   const client = useQueryClient();
-  const overview = useQuery({ queryKey: ["sales", q], queryFn: () => api<Sales>(`/sales/overview?${q}`), enabled: tab === "overview" });
+  const overview = useQuery({ queryKey: ["sales", q], queryFn: () => api<Sales & { patients_total: number; patients_primary: number; patients_repeat: number; arrivals_by_source?: { source: string; patients: number }[] }>(`/sales/overview?${q}`), enabled: tab === "overview", refetchInterval: 60000 });
+  const inquiries = useQuery({ queryKey: ["sales-inquiries", q], queryFn: () => api<{ summary: { total: number; from_kcell: number; from_whatsapp: number } }>(`/contacts/new?${q}&page_size=1`), enabled: tab === "overview", refetchInterval: 60000 });
   const tasks = useQuery({ queryKey: ["sales-tasks"], queryFn: () => api<Tasks>("/sales/tasks"), enabled: tab === "tasks", refetchInterval: 60000 });
   const assignees = useQuery({ queryKey: ["sales-task-assignees"], queryFn: () => api<Assignee[]>("/sales/task-assignees"), enabled: tab === "tasks" });
   const change = useMutation({
@@ -30,12 +32,13 @@ export default function SalesPage() {
     },
   });
   return <>
-    <PageHeader title="Продажи и записи" subtitle="Очередь возврата пациентов и результаты контактов" action={tab === "overview" ? <DateFilters /> : undefined} />
+    <PageHeader title="Продажи и записи" subtitle="Обращения, источники и подтверждённые посещения" action={tab === "overview" ? <DateFilters /> : undefined} />
     <div className="panel" style={{ display: "flex", gap: 8, marginBottom: 16 }}>
       <button type="button" onClick={() => setTab("tasks")} aria-pressed={tab === "tasks"}>Задачи</button>
-      <button type="button" onClick={() => setTab("overview")} aria-pressed={tab === "overview"}>Сводка</button>
+      <button type="button" onClick={() => setTab("overview")} aria-pressed={tab === "overview"}>Показатели продаж</button>
+      <button type="button" onClick={() => setTab("inquiries")} aria-pressed={tab === "inquiries"}>Новые обращения</button>
     </div>
-    {tab === "tasks" ? <DataState loading={tasks.isLoading} error={tasks.error}>
+    {tab === "inquiries" ? <ContactsPage /> : tab === "tasks" ? <DataState loading={tasks.isLoading} error={tasks.error}>
       {tasks.data && <>
         <section className="metric-grid">
           <Metric label="Просрочено" value={String(tasks.data.overdue)} />
@@ -61,7 +64,24 @@ export default function SalesPage() {
         </section>
       </>}
     </DataState> : <DataState loading={overview.isLoading} error={overview.error}>
-      {overview.data && <><section className="metric-grid">
+      {overview.data && <>
+      <section className="metric-grid">
+        <Metric label="Пришли пациентов" value={String(overview.data.patients_total)} note="Уникальные пациенты с подтверждённым визитом за период" />
+        <Metric label="Первичные пациенты" value={String(overview.data.patients_primary)} />
+        <Metric label="Повторные пациенты" value={String(overview.data.patients_repeat)} />
+      </section>
+      <DataState loading={inquiries.isLoading} error={inquiries.error}>
+        {inquiries.data && <section className="metric-grid">
+          <Metric label="Новые обращения" value={String(inquiries.data.summary.total)} note="Впервые обратившиеся номера, которых нет среди пациентов 1С" />
+          <Metric label="Из Kcell" value={String(inquiries.data.summary.from_kcell)} note="По первому входящему звонку" />
+          <Metric label="Из WhatsApp" value={String(inquiries.data.summary.from_whatsapp)} note="По первому входящему сообщению" />
+        </section>}
+      </DataState>
+      <section className="panel"><h2>Откуда пришли пациенты</h2>
+        <p>Источник из 1С, а при его отсутствии — первое связанное обращение до визита. Канал связи и рекламный источник могут различаться.</p>
+        {overview.data.arrivals_by_source === undefined ? <p>Данные по источникам пока недоступны.</p> : overview.data.arrivals_by_source.length === 0 ? <p>За период нет подтверждённых визитов с карточкой пациента.</p> : <table style={{ width: "100%", textAlign: "left" }}><thead><tr><th>Источник</th><th>Пришли пациентов</th></tr></thead><tbody>{overview.data.arrivals_by_source.map(row => <tr key={row.source}><td>{({kcell: "Kcell", whatsapp: "WhatsApp", unknown: "Источник не установлен"} as Record<string, string>)[row.source] || row.source}</td><td>{row.patients}</td></tr>)}</tbody></table>}
+      </section>
+      <section className="metric-grid">
         <Metric label="Все лиды" value={String(overview.data.leads_total)} note={`${overview.data.leads_new} новых`} />
         <Metric label="Конверсия" value={percent(overview.data.lead_conversion_rate)} note={`${overview.data.leads_won} выиграно`} />
         <Metric label="Выполнение записей" value={percent(overview.data.appointment_completion_rate)} note={`${overview.data.appointments_completed} завершено`} />
