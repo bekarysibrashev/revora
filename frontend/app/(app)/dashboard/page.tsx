@@ -1,5 +1,6 @@
 "use client";
 
+import { hasMetricCoverage } from './metric-coverage';
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { useState } from "react";
@@ -36,8 +37,8 @@ export default function DashboardPage() {
     .sort((a,b) => Number(b.severity === "critical") - Number(a.severity === "critical") || Number(b.estimated_amount) - Number(a.estimated_amount)).slice(0,3) || [];
   const payment = d?.finance.meta.coverage?.revenue_payment;
   const visits = d?.sales.meta.coverage?.appointments_completed;
-  const paidKnown = payment ? payment.is_exact || payment.is_partial : d?.finance.meta.official_metric_codes?.includes("revenue_payment");
-  const visitsKnown = visits ? visits.is_exact || visits.is_partial : Boolean(d?.sales.appointments_completed);
+  const paidKnown = hasMetricCoverage(payment, d?.finance.meta.official_metric_codes?.includes("revenue_payment"));
+  const visitsKnown = hasMetricCoverage(visits, Boolean(d?.sales.appointments_completed));
   const hasReport = paidKnown || visitsKnown || d?.sales.meta.data_as_of || d?.finance.meta.data_as_of || d?.new_contacts.data_as_of;
   return <div className={s.overview}>
     <PageHeader title="Обзор клиники" subtitle="Деньги, приёмы и обращения за выбранный период" action={<DateFilters/>}/>
