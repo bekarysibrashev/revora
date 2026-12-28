@@ -23,6 +23,7 @@ MAX_REPORT_SIZE = 50 * 1024 * 1024
 REPORT_METRIC_CODES = {
     "cash_receipts": {
         "revenue_payment", "cash_inflow",
+        "ledger_opening", "ledger_inflow", "ledger_outflow", "ledger_closing",
         # Task 2: cash-receipts breakdown already present in the "Фактически
         # поступившие деньги" report alongside plain inflow.
         "refunds", "insurance_payments",
