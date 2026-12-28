@@ -8,6 +8,7 @@ from app.modules.auth.dependencies import CurrentUser
 from app.modules.ai.insights.service import InsightService
 from app.modules.dashboard.dependencies import get_dashboard_service, get_insight_service
 from app.modules.dashboard.schemas import (
+    DashboardAnalyticsLayersResponse,
     DashboardCeoResponse,
     InsightDismissResponse,
     InsightListResponse,
@@ -28,6 +29,17 @@ async def dashboard_ceo(
     branch_id: Annotated[UUID | None, Query()] = None,
 ) -> DashboardCeoResponse:
     return await service.ceo(user, date_from, date_to, branch_id)
+
+
+@router.get("/analytics-layers", response_model=DashboardAnalyticsLayersResponse)
+async def dashboard_analytics_layers(
+    date_from: date,
+    date_to: date,
+    user: CurrentUser,
+    service: DashboardServiceDependency,
+    branch_id: Annotated[UUID | None, Query()] = None,
+) -> DashboardAnalyticsLayersResponse:
+    return await service.analytics_layers(user, date_from, date_to, branch_id)
 
 
 @router.get("/insights", response_model=InsightListResponse)
