@@ -557,3 +557,30 @@ async def test_connector_snapshot_resend_is_deduplicated_by_source_hash() -> Non
     )
     assert third_response.duplicate is False
     assert repository.replace_active_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_money_statement_preserves_existing_receipts_and_branch_scope():
+    repo = FakeReportsRepository()
+    payload = OneCReportSnapshotRequest.model_validate({
+        "report_type": "cash_receipts",
+        "period_from": "2026-12-01",
+        "period_to": "2026-12-01",
+        "metrics": [
+            dict(dimension_type=scope, dimension_key=scope,
+                 dimension_label=scope, branch_key="abc" if scope == "branch" else None,
+                 metric_code=code, value=value)
+            for scope in ("clinic", "branch")
+            for code, value in [
+                ("cash_inflow", "20"), ("ledger_opening", "5"),
+                ("ledger_inflow", "30"), ("ledger_outflow", "8.20"), ("ledger_closing", "26.80")
+            ]
+        ],
+    })
+    await OfficialReportsService(repo).ingest_connector_snapshot(
+        tenant_id=uuid4(), connection_id=uuid4(),
+        branch_code_map={"abc": "seifullina"}, payload=payload,
+    )
+    assert len(repo.report.metrics) == 10
+    assert all(m.branch_id is None for m in repo.report.metrics[:5])
+    assert all(m.branch_id == repo.branch.id for m in repo.report.metrics[5:])
