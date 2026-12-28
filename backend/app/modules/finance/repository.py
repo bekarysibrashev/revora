@@ -16,6 +16,7 @@ from app.modules.finance.models import (
     PayrollFact,
     RevenueFact,
 )
+from app.modules.finance.ledger import read_ledger
 from app.modules.reports.repository import CoverageInfo, OfficialReportsRepository
 from app.shared.timezone import clinic_day_end_exclusive, clinic_day_start
 
@@ -43,6 +44,7 @@ class PnlTotals:
 
 @dataclass(frozen=True)
 class CashFlowTotals:
+    ledger: dict | None = field(default=None, kw_only=True)
     inflow: Decimal
     outflow: Decimal
     closing_balance: Decimal | None
@@ -268,6 +270,7 @@ class FinanceRepository:
             "payroll_paid", Decimal(payroll_paid[0])
         )
         return CashFlowTotals(
+            ledger=await read_ledger(self.session, tenant_id, date_from, date_to, branch_id),
             inflow=inflow,
             outflow=purchases_paid + payroll_paid_value,
             closing_balance=closing_balance,

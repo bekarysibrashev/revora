@@ -105,6 +105,7 @@ class FinanceService:
             user.tenant_id, date_from, date_to, branch_id
         )
         return CashFlowResponse(
+            ledger=totals.ledger,
             inflow=totals.inflow,
             outflow=totals.outflow,
             net_cash_flow=totals.inflow - totals.outflow,

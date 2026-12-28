@@ -50,7 +50,16 @@ class PnlResponse(BaseModel):
     meta: AnalyticsMeta
 
 
+class MoneyStatement(BaseModel):
+    opening: Decimal
+    inflow: Decimal
+    outflow: Decimal
+    closing: Decimal
+    data_as_of: datetime
+
+
 class CashFlowResponse(BaseModel):
+    ledger: MoneyStatement | None = None
     inflow: Decimal
     outflow: Decimal
     net_cash_flow: Decimal
