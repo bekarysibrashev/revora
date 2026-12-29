@@ -584,3 +584,12 @@ async def test_money_statement_preserves_existing_receipts_and_branch_scope():
     assert len(repo.report.metrics) == 10
     assert all(m.branch_id is None for m in repo.report.metrics[:5])
     assert all(m.branch_id == repo.branch.id for m in repo.report.metrics[5:])
+
+    extra_repo = FakeReportsRepository()
+    await OfficialReportsService(extra_repo).ingest_connector_snapshot(
+        tenant_id=uuid4(), connection_id=uuid4(), branch_code_map={}, payload=payload,
+    )
+    extra = extra_repo.report.metrics[5:]
+    assert len(extra) == 4
+    assert all(m.branch_id is None and m.dimension_type == "ledger_unit"
+               and m.metric_code.startswith("ledger_") for m in extra)
