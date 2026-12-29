@@ -50,11 +50,20 @@ class PnlResponse(BaseModel):
     meta: AnalyticsMeta
 
 
-class MoneyStatement(BaseModel):
+class StatementAmounts(BaseModel):
     opening: Decimal
     inflow: Decimal
     outflow: Decimal
     closing: Decimal
+
+
+class StatementUnit(StatementAmounts):
+    label: str
+    mapped: bool
+
+
+class MoneyStatement(StatementAmounts):
+    units: list[StatementUnit] | None = None
     data_as_of: datetime
 
 

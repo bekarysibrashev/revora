@@ -9,7 +9,7 @@ from app.modules.reports.models import OfficialReportImport as Report, OfficialR
 CODES = ("ledger_opening", "ledger_inflow", "ledger_outflow", "ledger_closing")
 
 
-def reconcile(rows, start: date, end: date):
+def reconcile(rows, start: date, end: date, *, sources=None):
     groups = {}
     for first, last, rid, timestamp, code, value, unit in rows:
         key = (first, last)
@@ -25,7 +25,9 @@ def reconcile(rows, start: date, end: date):
         for key in keys:
             if key not in groups:
                 return None
-            _, stamp, fields = groups[key]
+            rid, stamp, fields = groups[key]
+            if sources is not None:
+                sources.add(rid)
             if fields.keys() != set(CODES):
                 return None
             before, plus, minus, after = (fields[c] for c in CODES)
@@ -66,8 +68,45 @@ async def read_ledger(session, tenant_id, start, end, branch_id):
                    and_(Report.period_from == start, Report.period_to == end)),
                scope, Metric.metric_code.in_(CODES))
     )).all()
-    result = reconcile(rows, start, end)
+    sources = set()
+    result = reconcile(rows, start, end, sources=sources)
     if result is None:
         return None
     values, stamp = result
-    return {**{k.removeprefix("ledger_"): v for k, v in values.items()}, "data_as_of": stamp}
+    statement = {**amounts(values), "data_as_of": stamp}
+    if branch_id is None:
+        # Only the exact reports used above, never a mixture of daily and weekly rows.
+        detail = (await session.execute(
+            select(Report.period_from, Report.period_to, Report.id, Report.created_at,
+                   Metric.metric_code, Metric.value, Metric.unit, Metric.dimension_key,
+                   Metric.dimension_label, Metric.dimension_type)
+            .join(Metric, Metric.report_id == Report.id)
+            .where(Report.tenant_id == tenant_id, Metric.tenant_id == tenant_id,
+                   Report.is_active.is_(True), Report.id.in_(sources),
+                   Metric.dimension_type.in_(("branch", "ledger_unit")),
+                   Metric.metric_code.in_(CODES))
+        )).all()
+        statement["units"] = reconcile_units(detail, start, end, values)
+    return statement
+
+
+def amounts(values):
+    return {k.removeprefix("ledger_"): v for k, v in values.items()}
+
+
+def reconcile_units(rows, start, end, totals):
+    groups = {}
+    for row in rows:
+        key, label, kind = row[7:]
+        groups.setdefault((key, label, kind), []).append(row[:7])
+    if not groups:
+        return None
+    units = []
+    for (_, label, kind), series in groups.items():
+        result = reconcile(series, start, end)
+        if result is None:
+            return None
+        units.append(dict(label=label, mapped=kind == "branch", **amounts(result[0])))
+    if any(sum(u[k] for u in units) != v for k, v in amounts(totals).items()):
+        return None
+    return sorted(units, key=lambda u: (not u["mapped"], u["label"]))
