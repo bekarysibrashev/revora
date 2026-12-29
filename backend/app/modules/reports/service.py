@@ -218,21 +218,22 @@ class OfficialReportsService:
             if item.branch_key:
                 source_key = item.branch_key.casefold()
                 branch_code = effective_branch_code_map.get(source_key)
-                if not branch_code:
-                    unmapped_branches[source_key] = payload_branch_labels.get(
-                        source_key, item.branch_key
-                    )
-                    continue
-                branch = branches.get(branch_code)
+                branch = branches.get(branch_code) if branch_code else None
                 if branch is None:
                     unmapped_branches[source_key] = payload_branch_labels.get(
-                        source_key, branch_code
+                        source_key, branch_code or item.branch_key
                     )
-                    continue
-                branch_id = branch.id
+                    # Keep financial units out of clinical branch statistics.
+                    if not (payload.report_type == "cash_receipts"
+                            and item.dimension_type == "branch"
+                            and item.metric_code.startswith("ledger_")):
+                        continue
+                else:
+                    branch_id = branch.id
             metrics.append({
                 "branch_id": branch_id,
-                "dimension_type": item.dimension_type,
+                "dimension_type": ("ledger_unit" if branch_id is None and item.branch_key
+                                   else item.dimension_type),
                 "dimension_key": item.dimension_key,
                 "dimension_label": item.dimension_label,
                 "metric_code": item.metric_code,
@@ -249,6 +250,9 @@ class OfficialReportsService:
             ]
 
         canonical = payload.model_dump(mode="json")
+        # Reprocess a previously truncated snapshot once on the next identical sync.
+        if any(m["dimension_type"] == "ledger_unit" for m in metrics):
+            canonical["_ledger_units_version"] = 1
         source_hash = hashlib.sha256(
             json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
