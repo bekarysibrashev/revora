@@ -100,6 +100,22 @@ function OfficialReports(){
   </section>
 }
 
+function syncState(connection: Connection | undefined, now: number) {
+  const s = connection?.settings;
+  const latest = (...dates: (string | undefined)[]) => dates
+    .filter((d): d is string => !!d && Number.isFinite(Date.parse(d)))
+    .sort((a,b) => Date.parse(b) - Date.parse(a))[0];
+  // Older servers only updated last_synced_at after processing an operational batch.
+  const operational = latest(s?.last_operational_at, s?.last_entity === "operational_batch" ? s.last_synced_at : undefined);
+  const report = latest(s?.last_report_at);
+  const lastReceived = latest(s?.last_received_at, s?.last_synced_at, operational, report);
+  const syncAgeMinutes = lastReceived ? (now - Date.parse(lastReceived)) / 60000 : null;
+  const hasRejected = !!operational && operational === s?.last_operational_at && (s?.last_operational_rejected ?? 0) > 0;
+  const syncHealthy = connection?.status === "connected" && syncAgeMinutes !== null &&
+    syncAgeMinutes >= -5 && syncAgeMinutes <= 90 && !hasRejected;
+  return { operational, report, lastReceived, syncAgeMinutes, hasRejected, syncHealthy };
+}
+
 function OneCIntegration(){
   const qc=useQueryClient();
   const connections=useQuery({queryKey:["connections"],queryFn:()=>api<{items:Connection[]}>('/integrations/connections'),refetchInterval:30000});
@@ -117,11 +133,7 @@ function OneCIntegration(){
     onSuccess:x=>{setToken(x);setCopied(false);qc.invalidateQueries({queryKey:["connections"]})}
   });
   const currentConnection=oneCConnections.find(x=>x.id===connectionId);
-  const lastReceived=currentConnection?.settings?.last_received_at||currentConnection?.settings?.last_synced_at;
-  const lastSuccessful=currentConnection?.settings?.last_synced_at;
-  const syncAgeMinutes=lastReceived?(Date.now()-new Date(lastReceived).getTime())/60000:null;
-  const syncHealthy=currentConnection?.status==="connected"&&syncAgeMinutes!==null&&syncAgeMinutes<=90;
-  const hasRejected=(currentConnection?.settings?.last_operational_rejected||0)>0;
+  const { operational, report, lastReceived, syncAgeMinutes, hasRejected, syncHealthy } = syncState(currentConnection, Date.now());
   const formatTime=(value:string)=>new Date(value).toLocaleString("ru-RU",{dateStyle:"short",timeStyle:"medium"});
   async function copyToken(){if(!token)return;await navigator.clipboard.writeText(token.token);setCopied(true)}
   return <section className="panel">
@@ -131,9 +143,9 @@ function OneCIntegration(){
       {currentConnection&&<div className={syncHealthy?"success-box":"error-box"} role="status">
         <strong>{syncHealthy?"Данные из 1С поступают":"Проверьте синхронизацию 1С"}</strong><br/>
         {lastReceived?`Последний пакет получен: ${formatTime(lastReceived)}`:"Revora ещё не получила пакет от 1С."}
-        {currentConnection.settings?.last_operational_at&&<><br/>Пациенты и записи: {formatTime(currentConnection.settings.last_operational_at)}.</>}
-        {currentConnection.settings?.last_report_at&&<><br/>Финансовый снимок: {formatTime(currentConnection.settings.last_report_at)}.</>}
-        {lastSuccessful&&<><br/>Последний пакет без отклонений: {formatTime(lastSuccessful)}.</>}
+        {operational&&<><br/>Операционный пакет: {formatTime(operational)}.</>}
+        {report&&<><br/>Последняя зарегистрированная дата финансового снимка: {formatTime(report)}.</>}
+        {syncAgeMinutes!==null&&syncAgeMinutes < -5&&<><br/>Дата пакета в будущем. Проверьте часы устройства.</>}
         {hasRejected&&<><br/>В последнем операционном пакете отклонено записей: {currentConnection.settings?.last_operational_rejected}. Принято: {currentConnection.settings?.last_operational_upserted||0}.</>}
         {syncAgeMinutes!==null&&syncAgeMinutes>90&&<><br/>Пакеты не поступали более 90 минут. Проверьте регламентное задание и журнал Revora в 1С.</>}
         <div className="inline-form"><button type="button" className="small" onClick={()=>connections.refetch()} disabled={connections.isFetching}>Обновить статус</button></div>
